@@ -1,0 +1,31 @@
+[project]
+name = "se-course-backend"
+version = "0.1.0"
+description = "S1 校园事务咨询系统后端"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "alembic>=1.13,<2.0",
+    "bcrypt>=4.2,<6.0",
+    "fastapi>=0.115,<1.0",
+    "psycopg[binary]>=3.2,<4.0",
+    "pydantic>=2.8,<3.0",
+    "pydantic-settings>=2.4,<3.0",
+    "pyjwt>=2.9,<3.0",
+    "python-multipart>=0.0.9,<1.0",
+    "sqlalchemy>=2.0,<3.0",
+    "uvicorn[standard]>=0.30,<1.0",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.27,<1.0",
+    "pytest>=8.2,<9.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"

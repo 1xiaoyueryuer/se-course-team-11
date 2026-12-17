@@ -77,6 +77,13 @@ uv run pytest
 
 测试默认连接 `postgresql+psycopg://postgres:postgres@127.0.0.1:5432/se_course_test`，可用环境变量 `DATABASE_URL` 覆盖；库名必须以 `_test` 结尾，避免误清空开发库。
 
+根目录 `tests/` 是 S1 跨模块验收测试，覆盖从学生提问到单位受理、回复、关闭的完整业务链，以及公开问题身份隐藏与单位隔离。它使用同一个真实 PostgreSQL 测试库：
+
+```bash
+# 在仓库根目录执行
+uv run --project backend pytest tests
+```
+
 ### 前端构建
 
 ```bash
@@ -84,6 +91,8 @@ cd frontend
 pnpm install
 pnpm build
 ```
+
+前端依赖由 pnpm 管理，`frontend/pnpm-workspace.yaml` 显式允许 `esbuild` 与 `vue-demi` 的安装构建脚本；新增依赖时如 pnpm 提示未批准的构建脚本，请审查后更新该白名单，不要全局放开所有脚本。
 
 ### 仓库约定检查
 
@@ -93,7 +102,7 @@ pnpm build
 python scripts/check_repository.py
 ```
 
-GitHub Actions 检查新增提交的中文标题、PR 标题、PR 是否来自本仓库的四个固定成员分支，并运行后端测试；自动检查只能验证部分形式约定，功能是否完整与是否越界仍需人工审核。
+GitHub Actions 检查新增提交的中文标题、PR 标题、PR 是否来自本仓库的四个固定成员分支，并运行后端测试、S1 验收测试与前端构建；自动检查只能验证部分形式约定，功能是否完整与是否越界仍需人工审核。
 
 ## 组员给智能体的开工提示
 

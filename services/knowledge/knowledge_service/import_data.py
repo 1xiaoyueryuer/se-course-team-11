@@ -265,9 +265,11 @@ def apply_record(
         select(KnowledgeQa).where(KnowledgeQa.consultation_id == qa.consultation_id)
     )
     if existing is not None:
+        # 覆盖式重导：先删子表再删主表。主表用 Core DELETE，避免 ORM 级联
+        # 对已经删掉的子行再发一次 DELETE（那会触发 confirm_deleted_rows 告警）。
         db.execute(delete(KnowledgeQaImage).where(KnowledgeQaImage.qa_id == existing.id))
         db.execute(delete(KnowledgeQaEvent).where(KnowledgeQaEvent.qa_id == existing.id))
-        db.delete(existing)
+        db.execute(delete(KnowledgeQa).where(KnowledgeQa.id == existing.id))
         db.flush()
 
     image_count = 0

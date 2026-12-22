@@ -44,14 +44,16 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: se_course_test
+          POSTGRES_DB: postgres
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U postgres -d se_course_test"
+          --health-cmd "pg_isready -U postgres -d postgres"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+    env:
+      IT_POSTGRES_ADMIN_URL: postgresql+psycopg://postgres:postgres@127.0.0.1:5432/postgres
     steps:
       - uses: actions/checkout@v4
         with:
@@ -61,11 +63,21 @@ jobs:
           enable-cache: true
       - name: Install backend dependencies
         run: uv sync --project backend
-      - name: Run backend tests
-        working-directory: backend
-        run: uv run pytest
-      - name: Run S1 acceptance tests
-        run: uv run --project backend pytest tests
+      - name: Run shared package unit tests
+        run: uv run --project backend pytest -c backend/pyproject.toml backend/tests
+      - name: Run boundary and contract tests against real PostgreSQL
+        run: uv run --project backend pytest -c backend/pyproject.toml tests
+
+  deploy-config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Validate compose file
+        run: docker compose -f deploy/compose/docker-compose.yml config --quiet
+      - name: Check database init script syntax
+        run: sh -n deploy/postgres/init-databases.sh
 
   frontend-build:
     runs-on: ubuntu-latest

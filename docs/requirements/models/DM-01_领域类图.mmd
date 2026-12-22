@@ -1,0 +1,152 @@
+classDiagram
+    direction LR
+
+    class User {
+        +int id
+        +string username
+        +string password_hash
+        +string display_name
+        +string role
+        +string student_or_staff_no
+        +string college
+        +string unit_name
+        +string phone
+        +bool enabled
+    }
+    class DepartmentUnit {
+        +int id
+        +string name
+        +string kind
+        +string responsibilities
+        +bool enabled
+    }
+    class Topic {
+        +int id
+        +string name
+        +bool enabled
+        +int sort_order
+    }
+    class Consultation {
+        +int id
+        +string type
+        +string body
+        +string visibility
+        +bool identity_visible_to_unit
+        +string phone_snapshot
+        +string status
+        +datetime created_at
+        +datetime claimed_at
+        +datetime completed_at
+    }
+    class Attachment {
+        +int id
+        +string object_key
+        +string original_kind
+        +int size
+        +bool public_masked
+        +int sort_order
+    }
+    class TimelineEvent {
+        +int id
+        +string kind
+        +string visibility
+        +string content
+        +datetime occurred_at
+        +int actor_id
+    }
+    class Evaluation {
+        +int id
+        +string level
+        +string content
+        +bool first_or_followup
+        +bool is_public
+        +datetime created_at
+    }
+    class Rectification {
+        +int id
+        +int round_no
+        +string proposer_role
+        +string content
+        +string state
+        +datetime created_at
+    }
+    class Supervision {
+        +int id
+        +string trigger
+        +string status
+        +string handler_note
+        +datetime created_at
+        +datetime due_at
+    }
+    class Notification {
+        +int id
+        +string type
+        +string content
+        +datetime created_at
+        +datetime read_at
+    }
+    class FaqNomination {
+        +int id
+        +string kind
+        +string proposal
+        +string decision
+        +string reason
+        +datetime decided_at
+    }
+    class PrivacyRequest {
+        +int id
+        +string request_type
+        +string reason
+        +string decision
+        +datetime created_at
+        +datetime decided_at
+    }
+    class KnowledgeDoc {
+        +int id
+        +int consultation_id
+        +int public_version
+        +string content_kind
+        +string topic
+        +string unit
+        +datetime published_at
+        +bool active
+    }
+    class AiConversation {
+        +int id
+        +string title
+        +datetime created_at
+    }
+    class AiMessage {
+        +int id
+        +string role
+        +string content
+        +json citations
+        +string feedback
+        +datetime created_at
+    }
+    class CalendarRule {
+        +int id
+        +date calendar_date
+        +bool is_workday
+        +int first_reply_days
+        +date effective_from
+    }
+
+    User "1" --> "*" Consultation : 提出
+    User "0..1" --> "*" Consultation : 当前经办
+    DepartmentUnit "1" --> "*" Consultation : 受理
+    Topic "1" --> "*" Consultation : 分类
+    Topic "*" -- "*" DepartmentUnit : 主题关联单位
+    Consultation "1" --> "*" Attachment
+    Consultation "1" --> "*" TimelineEvent
+    Consultation "1" --> "*" Evaluation
+    Consultation "1" --> "*" Rectification
+    Consultation "1" --> "0..*" Supervision
+    Consultation "1" --> "0..*" PrivacyRequest
+    Consultation "1" --> "0..*" FaqNomination
+    Consultation "1" --> "0..*" Notification
+    KnowledgeDoc "0..*" --> "1" Consultation : 公开来源
+    DepartmentUnit "1" --> "*" User : 单位人员
+    User "1" --> "0..*" AiConversation
+    AiConversation "1" --> "*" AiMessage
+    KnowledgeDoc "0..*" ..> "0..*" AiMessage : 检索依据 / 引用

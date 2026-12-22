@@ -1,0 +1,29 @@
+sequenceDiagram
+    actor Student as 学生
+    participant Web as 学生端 Vue 3
+    participant GW as API 网关
+    participant AI as ai-service
+    participant CS as consultation-service
+    participant Relay as 学校模型中转站
+
+    Student->>Web: 输入问题（独立 AI 入口）
+    Web->>GW: POST /ai/chat
+    GW->>AI: 校验登录并转发
+    AI->>AI: 在已办结且公开的正式答复中检索
+    alt 有足够命中依据
+        AI->>Relay: 脱敏问题 + 命中的公开片段
+        Relay-->>AI: 模型生成内容
+        AI-->>GW: 回答 + 真实来源 + AI 生成标识
+        GW-->>Web: 返回
+        Web-->>Student: 展示回答、来源、赞踩与 AI 标识
+    else 无足够依据 / 冲突 / 过期 / 模型或中转站失败
+        AI-->>GW: 按规则说明原因，不编造；给出转人工入口
+        GW-->>Web: 返回
+        Web-->>Student: 展示原因与“转人工提问”
+    end
+
+    Student->>Web: 点击转人工 / 输入“转人工”等关键词
+    Web-->>Student: 打开“我要咨询”表单，只预填当前问题正文
+    Student->>Web: 自行选择主题、单位、可见范围等并提交
+    Web->>GW: 提交咨询
+    GW->>CS: 创建待受理咨询（不自动提交）

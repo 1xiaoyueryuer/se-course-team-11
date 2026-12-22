@@ -14,6 +14,7 @@
 2. 开发与提交遵守 [CONTRIBUTING.md](CONTRIBUTING.md)。每人只使用 member/a～member/d 中本人固定分支；小功能完成、自查与相关验证后中文提交，由 D / @1xiaoyueryuer 首审 PR，普通合并到 main 后同步再做下一功能。
 3. 查看 [团队分工](docs/团队分工.md)、[文档索引与归档规则](docs/README.md) 和 [确认与决策记录](docs/确认与决策记录.md)（Q 与 ADR）。每个功能只维护“架构方案”和“代码实施方案”。
 4. 首次业务开发前共同讨论 [项目范围与技术选型](docs/项目范围与技术选型.md)，完成关键范围与技术路线的确认，再创建应用骨架。
+5. B 成员补充的[需求规格说明书](docs/requirements/01_需求规格说明书.md)、[微服务架构方案](docs/architecture/01_微服务架构方案.md)与 F01—F06 功能方案属于需求与架构设计材料；`member/d` 已落地一套网关 + 三服务的微服务骨架与 F07，但服务划分、数据库与前端形态与架构方案存在差异，且当前 F06/F07 编号与 F01—F06 冲突；差异、待决项与收敛顺序见[骨架与需求差距清单](docs/architecture/02_骨架与需求差距清单.md)。
 
 ## 当前目录
 
@@ -28,10 +29,11 @@ docs/
   团队分工.md                A/B/C/D 固定主责
   项目范围与技术选型.md      当前事实、待确认问题与候选路线
   传统前后端骨架开工要求.md   S1 范围、接口契约与验收标准
+  architecture/              微服务总体架构方案（设计）、骨架与需求差距清单
   references/                课程原始材料（非项目已确认需求）
   templates/                 两份功能文档的模板
   features/                  每个功能的两份文档
-  requirements/              正式需求及其图模型，按需创建
+  requirements/              需求规格、专业领域分析报告及图模型
   reports/                   课程要求的报告，按实际阶段创建
   evidence/                  共用索引和必要证据
 services/                     微服务：gateway / identity / consultation / knowledge

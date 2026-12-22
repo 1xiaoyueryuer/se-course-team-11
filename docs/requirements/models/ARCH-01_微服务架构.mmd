@@ -1,0 +1,57 @@
+flowchart TB
+    subgraph CLIENT["三套独立前端（Vue 3 + TypeScript）"]
+        S1["学生端<br/>咨询提交 / 我的咨询 / 公开大厅 / AI / 评价"]
+        S2["部门 / 学院端<br/>本单位工作台 / 认领 / 进展 / 答复 / 联系记录"]
+        S3["学校管理员端<br/>基础数据 / 账号 / 审批 / 隐私处理 / 统计"]
+    end
+
+    S1 --> GW
+    S2 --> GW
+    S3 --> GW
+
+    GW["API 网关（FastAPI）<br/>路由、认证校验、错误与追踪"]
+
+    subgraph SERVICES["同仓库 FastAPI 微服务（独立进程 / 独立部署）"]
+        IAM["identity-service<br/>账号 / 登录 / 角色 / 会话"]
+        DIR["directory-service<br/>部门 / 学院 / 主题 / 节假日 / 时限"]
+        CON["consultation-service<br/>咨询 / 图片元数据 / 认领 / 办理 / 评价 / 整改 / 审计"]
+        NOTI["notification-service<br/>时限扫描 / 自动督办 / 站内通知"]
+        ANA["analytics-service<br/>统计查询 / 只读投影"]
+        AI["ai-service<br/>公开问答索引 / 检索 / 生成适配 / 对话"]
+    end
+
+    GW --> IAM
+    GW --> DIR
+    GW --> CON
+    GW --> NOTI
+    GW --> ANA
+    GW --> AI
+
+    CON -. 内部 API / 领域事件 .-> NOTI
+    CON -. 公开事件 .-> ANA
+    CON -. 已办结公开问答投影 .-> AI
+    DIR -. 节假日 / 单位信息 .-> NOTI
+    IAM -. 用户 / 角色校验 .-> CON
+
+    subgraph DATA["PostgreSQL 同一实例"]
+        DBI[("identity schema")]
+        DBD[("directory schema")]
+        DBC[("consultation schema<br/>含 outbox / 审计")]
+        DBN[("notification schema")]
+        DBA[("analytics schema")]
+        DAA[("ai schema<br/>索引 / 对话")]
+    end
+
+    IAM --> DBI
+    DIR --> DBD
+    CON --> DBC
+    NOTI --> DBN
+    ANA --> DBA
+    AI --> DAA
+
+    RELAY["学校模型中转站<br/>外部模型接口"]
+    AI -->|脱敏问题 + 公开片段| RELAY
+    RELAY -->|生成结果| AI
+
+    SEED["脱敏后的本校公开问答 ≥ 1000 条"] -. 离线初始化 .-> AI
+    NOTE["服务之间不得直接跨 schema 查表；<br/>跨服务通过 REST / 领域事件 / outbox 投影。"]

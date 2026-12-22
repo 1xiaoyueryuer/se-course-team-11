@@ -36,7 +36,7 @@ jobs:
           PUSH_BRANCH: ${{ github.ref_name }}
         run: python scripts/check_repository.py --check-head --branch "$PUSH_BRANCH"
 
-  backend-tests:
+  services-tests:
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -44,11 +44,11 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: se_course_test
+          POSTGRES_DB: postgres
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U postgres -d se_course_test"
+          --health-cmd "pg_isready -U postgres -d postgres"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
@@ -59,13 +59,13 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
-      - name: Install backend dependencies
-        run: uv sync --project backend
-      - name: Run backend tests
-        working-directory: backend
+      - name: Install service dependencies
+        run: uv sync --project services
+      - name: Run service unit tests
+        working-directory: services
         run: uv run pytest
-      - name: Run S1 acceptance tests
-        run: uv run --project backend pytest tests
+      - name: Run cross-service integration tests
+        run: uv run --project services pytest tests
 
   frontend-build:
     runs-on: ubuntu-latest

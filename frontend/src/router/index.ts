@@ -52,6 +52,11 @@ const routes: RouteRecordRaw[] = [
         component: () => import("@/views/student/MyTicketsView.vue"),
       },
       {
+        path: "knowledge",
+        name: "student-knowledge",
+        component: () => import("@/views/student/KnowledgeQaView.vue"),
+      },
+      {
         path: "profile",
         name: "student-profile",
         component: () => import("@/views/student/ProfileView.vue"),

@@ -229,3 +229,93 @@ export interface ApiErrorBody {
     details: Record<string, unknown> | null;
   };
 }
+
+// --- F07 意见通问答库 ---
+
+export type QaStatus = "submitted" | "replied" | "closed";
+
+export type QaEventStatus = "submitted" | "replied" | "closed" | "followup";
+
+export interface KnowledgeQaItem {
+  id: number;
+  consultation_id: string;
+  unit_name: string;
+  question_excerpt: string;
+  answer_excerpt: string | null;
+  status: QaStatus;
+  asked_at: string | null;
+  answered_at: string | null;
+  event_count: number;
+  image_count: number;
+  collected_at: string;
+}
+
+export interface KnowledgeQaListResponse {
+  items: KnowledgeQaItem[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface KnowledgeQaImage {
+  id: number;
+  original_name: string;
+  mime: string;
+  byte_size: number;
+}
+
+export interface KnowledgeQaEvent {
+  id: number;
+  seq: number;
+  status_code: QaEventStatus;
+  status_text: string;
+  occurred_at: string | null;
+  unit_label: string;
+  unit_name: string;
+  content_label: string;
+  content: string | null;
+  images: KnowledgeQaImage[];
+}
+
+export interface KnowledgeQaCore {
+  id: number;
+  consultation_id: string;
+  unit_name: string;
+  question: string;
+  answer: string | null;
+  status: QaStatus;
+  asked_at: string | null;
+  answered_at: string | null;
+  source_url: string;
+  collected_at: string;
+  event_count: number;
+  image_count: number;
+}
+
+export interface KnowledgeQaDetail {
+  qa: KnowledgeQaCore;
+  events: KnowledgeQaEvent[];
+}
+
+export interface KnowledgeQaStats {
+  total: number;
+  unit_count: number;
+  image_count: number;
+  status_counts: {
+    submitted: number;
+    replied: number;
+    closed: number;
+  };
+  earliest_asked_at: string | null;
+  latest_asked_at: string | null;
+  units: { unit_name: string; count: number }[];
+}
+
+export interface KnowledgeQaListParams {
+  unit_name?: string;
+  status?: QaStatus;
+  keyword?: string;
+  page?: number;
+  page_size?: number;
+  sort?: TicketSort;
+}

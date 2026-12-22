@@ -11,6 +11,7 @@ const navItems = [
   { label: "问题广场", name: "student-tickets" },
   { label: "我要提问", name: "student-ticket-create" },
   { label: "我的提问", name: "student-mine" },
+  { label: "意见通问答库", name: "student-knowledge" },
   { label: "个人资料", name: "student-profile" },
 ];
 

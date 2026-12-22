@@ -389,6 +389,7 @@ onBeforeUnmount(() => {
           :ticket="item"
           created-label="提问"
           show-image-count
+          :show-public-no="false"
           @open="openItem(item)"
         />
       </div>

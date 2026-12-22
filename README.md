@@ -122,7 +122,7 @@ uv run python -m knowledge_service.import_data \
   --source ../data/private/yjt_dataset/conversations.json --images-root ../data/private/yjt_dataset
 ```
 
-命令最后输出 `{"records":…,"events":…,"images":…,"copied":…,"missing_images":…,"hash_mismatch":…,"bad_timestamps":…,"skipped_records":…,"unsupported_images":…}` 供核对；`--limit N` 可只导入前 N 条，`--no-copy-images` 只写数据库、不复制图片到上传目录。导入完成后用已登录账号打开前端**问题广场**（`/student/tickets`）即可看到这批问题，按时间排列、向下滚动加载更多；点击卡片进入问题详情页（学生提问的单号是 `BZ-` 开头）。
+命令最后输出 `{"records":…,"events":…,"images":…,"copied":…,"missing_images":…,"hash_mismatch":…,"bad_timestamps":…,"skipped_records":…,"unsupported_images":…}` 供核对；`--limit N` 可只导入前 N 条，`--no-copy-images` 只写数据库、不复制图片到上传目录。导入完成后用已登录账号打开前端**问题广场**（`/student/tickets`）即可看到这批问题，按时间排列、向下滚动加载更多、卡片不显示单号；点击卡片进入问题详情页（学生提问的单号 `BZ-` 只在详情页与“我的提问”里出现）。
 
 ### 服务测试
 

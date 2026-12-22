@@ -14,6 +14,7 @@ const props = withDefaults(
     showStudent?: boolean;
     showImageCount?: boolean;
     showContactPhone?: boolean;
+    showPublicNo?: boolean;
     createdLabel?: string;
   }>(),
   {
@@ -21,6 +22,7 @@ const props = withDefaults(
     showStudent: false,
     showImageCount: false,
     showContactPhone: false,
+    showPublicNo: true,
     createdLabel: "提交",
   },
 );
@@ -29,6 +31,7 @@ const emit = defineEmits<{ (e: "open"): void }>();
 
 // 直接写 props.createdLabel 会被模板编译器按默认值折叠，故经 computed 取值。
 const timesLabel = computed(() => props.createdLabel || "提交");
+const showNo = computed(() => props.showPublicNo && Boolean(props.ticket.public_no));
 
 const router = useRouter();
 
@@ -66,7 +69,7 @@ async function copyPhone(): Promise<void> {
     @keydown.enter="go"
   >
     <div class="card-top">
-      <span v-if="ticket.public_no" class="public-no">{{ ticket.public_no }}</span>
+      <span v-if="showNo" class="public-no">{{ ticket.public_no }}</span>
       <StatusTag :status="ticket.status" />
     </div>
 

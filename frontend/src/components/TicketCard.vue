@@ -14,8 +14,6 @@ const props = withDefaults(
     showStudent?: boolean;
     showImageCount?: boolean;
     showContactPhone?: boolean;
-    sourceLabel?: string;
-    statusLabel?: string;
     createdLabel?: string;
   }>(),
   {
@@ -23,8 +21,6 @@ const props = withDefaults(
     showStudent: false,
     showImageCount: false,
     showContactPhone: false,
-    sourceLabel: "",
-    statusLabel: "",
     createdLabel: "提交",
   },
 );
@@ -70,11 +66,8 @@ async function copyPhone(): Promise<void> {
     @keydown.enter="go"
   >
     <div class="card-top">
-      <div class="card-labels">
-        <span v-if="props.sourceLabel" class="source-label">{{ props.sourceLabel }}</span>
-        <span v-if="ticket.public_no" class="public-no">{{ ticket.public_no }}</span>
-      </div>
-      <StatusTag :status="ticket.status" :label="props.statusLabel || undefined" />
+      <span v-if="ticket.public_no" class="public-no">{{ ticket.public_no }}</span>
+      <StatusTag :status="ticket.status" />
     </div>
 
     <div class="meta">
@@ -139,9 +132,21 @@ async function copyPhone(): Promise<void> {
 .footer {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
+}
+
+.card-top {
+  justify-content: flex-start;
+}
+
+.card-top > :last-child {
+  margin-left: auto;
+}
+
+.meta,
+.footer {
+  justify-content: space-between;
 }
 
 .public-no {
@@ -150,22 +155,6 @@ async function copyPhone(): Promise<void> {
   font-size: 14px;
   font-weight: 700;
   letter-spacing: 0.02em;
-}
-
-.card-labels {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.source-label {
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: #ecf5ff;
-  color: #409eff;
-  font-size: 12px;
-  line-height: 1.5;
 }
 
 .meta {

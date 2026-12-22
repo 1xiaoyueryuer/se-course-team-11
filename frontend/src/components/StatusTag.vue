@@ -39,12 +39,11 @@ export function ticketStatusTagType(
 <script setup lang="ts">
 defineProps<{
   status: TicketStatus;
-  label?: string;
 }>();
 </script>
 
 <template>
   <el-tag :type="ticketStatusTagType(status)" effect="light" round>
-    {{ label || ticketStatusLabel(status) }}
+    {{ ticketStatusLabel(status) }}
   </el-tag>
 </template>

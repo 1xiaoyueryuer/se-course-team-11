@@ -229,7 +229,6 @@ export type SquareSource = "ticket" | "qa";
 
 export interface SquareItem extends TicketCardData {
   kind: SquareSource;
-  status_label?: string;
 }
 
 export interface ApiErrorBody {
@@ -305,20 +304,6 @@ export interface KnowledgeQaCore {
 export interface KnowledgeQaDetail {
   qa: KnowledgeQaCore;
   events: KnowledgeQaEvent[];
-}
-
-export interface KnowledgeQaStats {
-  total: number;
-  unit_count: number;
-  image_count: number;
-  status_counts: {
-    submitted: number;
-    replied: number;
-    closed: number;
-  };
-  earliest_asked_at: string | null;
-  latest_asked_at: string | null;
-  units: { unit_name: string; count: number }[];
 }
 
 export interface KnowledgeQaListParams {

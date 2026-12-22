@@ -3,7 +3,6 @@ import type {
   KnowledgeQaDetail,
   KnowledgeQaListParams,
   KnowledgeQaListResponse,
-  KnowledgeQaStats,
 } from "@/types/api";
 
 export async function fetchKnowledgeQa(
@@ -22,10 +21,5 @@ export async function fetchKnowledgeQaImage(qaId: number, imageId: number): Prom
   const { data } = await apiClient.get<Blob>(`/knowledge/qa/${qaId}/images/${imageId}`, {
     responseType: "blob",
   });
-  return data;
-}
-
-export async function fetchKnowledgeQaStats(): Promise<KnowledgeQaStats> {
-  const { data } = await apiClient.get<KnowledgeQaStats>("/knowledge/stats");
   return data;
 }

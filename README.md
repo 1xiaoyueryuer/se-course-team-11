@@ -4,7 +4,7 @@
 
 - S1（传统前后端骨架）已交付：学生提问、单位处理、学生查看进度的完整闭环，契约见 [传统前后端骨架开工要求](docs/传统前后端骨架开工要求.md)。
 - F06 把单体后端拆分为**微服务架构**（网关 + 账号服务 + 咨询业务服务 + 知识服务，各自独立数据库），方案见 [F06 微服务架构拆分](docs/features/F06-微服务架构拆分/微服务架构拆分功能架构方案.md)，决策记录见 [确认与决策记录](docs/确认与决策记录.md) 的 ADR-01。
-- F07 把本地 `data/private/yjt_dataset/` 的意见通语料导入知识服务并新增**登录可见的问答库浏览页**，方案见 [F07 意见通问答导入与浏览](docs/features/F07-意见通问答导入与浏览/意见通问答导入与浏览功能架构方案.md)，决策记录见 ADR-02。
+- F07 把本地 `data/private/yjt_dataset/` 的意见通语料导入知识服务，并按用户要求**并入原有的“问题广场”**（用“来源”筛选与学生提问按时间合并展示、卡片内抽屉看详情），方案见 [F07 意见通问答导入与浏览](docs/features/F07-意见通问答导入与浏览/意见通问答导入与浏览功能架构方案.md)，决策记录见 ADR-02、ADR-03。
 
 本地数据统一放在 `data/private/yjt_dataset/conversations.json`，关联图片在同目录 `images/`；该私有目录不提交 Git。采集操作见 [data/SKILL.md](data/SKILL.md)，任务设计与结果见 [F01 采集方案](docs/features/F01-意见通对话采集/意见通对话采集功能架构方案.md)。
 
@@ -49,7 +49,7 @@ work/                         本地临时材料，不提交
 | gateway | `services/gateway` | 8080 | 无 | 唯一对外入口，按路径前缀反向代理，统一 CORS 与错误信封 |
 | identity | `services/identity` | 8001 | `se_course_identity` | 账号注册/登录/资料、58 个单位、`/internal` 服务间接口 |
 | consultation | `services/consultation` | 8002 | `se_course_consultation` | 问题提交、可见性、状态机、图片 |
-| knowledge | `services/knowledge` | 8003 | `se_course_knowledge` | 意见通问答归档与浏览（F07），后续供智能体检索 |
+| knowledge | `services/knowledge` | 8003 | `se_course_knowledge` | 意见通问答归档（F07），问题广场的问答来源，后续供智能体检索 |
 
 - 浏览器只访问网关 `http://127.0.0.1:8080`；`8001/8002/8003` 只为本地调试与集成测试绑定回环地址。
 - 服务之间只通过 HTTP 内部接口协作（`/internal/*`，携带 `X-Internal-Token`），不共享数据库、不使用跨库外键；网关**不代理** `/internal*`。
@@ -122,7 +122,7 @@ uv run python -m knowledge_service.import_data \
   --source ../data/private/yjt_dataset/conversations.json --images-root ../data/private/yjt_dataset
 ```
 
-命令最后输出 `{"records":…,"events":…,"images":…,"copied":…,"missing_images":…,"hash_mismatch":…,"bad_timestamps":…,"skipped_records":…,"unsupported_images":…}` 供核对；`--limit N` 可只导入前 N 条，`--no-copy-images` 只写数据库、不复制图片到上传目录。导入完成后用已登录账号打开前端“意见通问答库”页面即可浏览。
+命令最后输出 `{"records":…,"events":…,"images":…,"copied":…,"missing_images":…,"hash_mismatch":…,"bad_timestamps":…,"skipped_records":…,"unsupported_images":…}` 供核对；`--limit N` 可只导入前 N 条，`--no-copy-images` 只写数据库、不复制图片到上传目录。导入完成后用已登录账号打开前端**问题广场**（`/student/tickets`）：把“来源”切到“意见通问答”即可只看这批语料，点击卡片在广场内打开详情抽屉。
 
 ### 服务测试
 

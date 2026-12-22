@@ -212,7 +212,8 @@ export interface TicketEventResult {
 export interface TicketCardData {
   id: number;
   public_no: string;
-  unit?: UnitBrief;
+  // 学生提问带单位目录的 id；意见通历史问答只有单位名称，故 id 可缺省。
+  unit?: { id?: number; name: string };
   content_excerpt: string;
   status: TicketStatus;
   created_at: string;
@@ -220,6 +221,15 @@ export interface TicketCardData {
   last_event_at?: string;
   student?: StudentBrief;
   contact_phone?: string;
+}
+
+// --- F07 问题广场聚合展示 ---
+
+export type SquareSource = "ticket" | "qa";
+
+export interface SquareItem extends TicketCardData {
+  kind: SquareSource;
+  status_label?: string;
 }
 
 export interface ApiErrorBody {
@@ -230,7 +240,7 @@ export interface ApiErrorBody {
   };
 }
 
-// --- F07 意见通问答库 ---
+// --- F07 意见通问答 ---
 
 export type QaStatus = "submitted" | "replied" | "closed";
 

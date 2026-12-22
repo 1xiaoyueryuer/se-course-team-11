@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 
@@ -9,22 +10,38 @@ import { displayStudentName, formatDateTime } from "@/utils/format";
 const props = withDefaults(
   defineProps<{
     ticket: TicketCardData;
-    to: string;
+    to?: string;
     showStudent?: boolean;
     showImageCount?: boolean;
     showContactPhone?: boolean;
+    sourceLabel?: string;
+    statusLabel?: string;
+    createdLabel?: string;
   }>(),
   {
+    to: "",
     showStudent: false,
     showImageCount: false,
     showContactPhone: false,
+    sourceLabel: "",
+    statusLabel: "",
+    createdLabel: "提交",
   },
 );
+
+const emit = defineEmits<{ (e: "open"): void }>();
+
+// 直接写 props.createdLabel 会被模板编译器按默认值折叠，故经 computed 取值。
+const timesLabel = computed(() => props.createdLabel || "提交");
 
 const router = useRouter();
 
 function go(): void {
-  void router.push(props.to);
+  if (props.to) {
+    void router.push(props.to);
+    return;
+  }
+  emit("open");
 }
 
 async function copyPhone(): Promise<void> {
@@ -53,8 +70,11 @@ async function copyPhone(): Promise<void> {
     @keydown.enter="go"
   >
     <div class="card-top">
-      <span class="public-no">{{ ticket.public_no }}</span>
-      <StatusTag :status="ticket.status" />
+      <div class="card-labels">
+        <span v-if="props.sourceLabel" class="source-label">{{ props.sourceLabel }}</span>
+        <span v-if="ticket.public_no" class="public-no">{{ ticket.public_no }}</span>
+      </div>
+      <StatusTag :status="ticket.status" :label="props.statusLabel || undefined" />
     </div>
 
     <div class="meta">
@@ -71,7 +91,7 @@ async function copyPhone(): Promise<void> {
 
     <div class="footer">
       <div class="times">
-        <span>提交 {{ formatDateTime(ticket.created_at) }}</span>
+        <span>{{ timesLabel }} {{ formatDateTime(ticket.created_at) }}</span>
         <span v-if="ticket.last_event_at">
           最近进展 {{ formatDateTime(ticket.last_event_at) }}
         </span>
@@ -130,6 +150,22 @@ async function copyPhone(): Promise<void> {
   font-size: 14px;
   font-weight: 700;
   letter-spacing: 0.02em;
+}
+
+.card-labels {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.source-label {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #ecf5ff;
+  color: #409eff;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .meta {

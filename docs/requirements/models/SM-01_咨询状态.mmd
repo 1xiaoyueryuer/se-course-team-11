@@ -1,0 +1,38 @@
+stateDiagram-v2
+    state "待受理" as Pending
+    state "处理中" as Processing
+    state "督办中" as Supervised
+    state "已办结" as Done
+    state "已取消" as Cancelled
+
+    [*] --> Pending: 学生提交咨询
+    Pending --> Processing: 工作人员认领 / 学校管理员分派
+    Pending --> Pending: 学生修改原文（未认领）
+    Pending --> Cancelled: 学生取消（未认领）
+    Pending --> Processing: 管理员带原因直接更新
+    Pending --> Done: 管理员带原因直接关闭
+    Processing --> Processing: 阶段进展 / 学生追加 / 转给其他经办人 / 管理员改派
+    Processing --> Supervised: 某一办理阶段未完成且超过 3 个工作日
+    Supervised --> Processing: 有效阶段进展 / 改派等阶段完成
+    Supervised --> Done: 最终答复并办结
+    Processing --> Done: 最终答复并办结
+    Processing --> Processing: 退回补充（学生追加材料，主状态不变）
+    Processing --> Cancelled: 学校管理员作废（填写原因）
+    Supervised --> Cancelled: 学校管理员作废（填写原因）
+    Pending --> Cancelled: 学校管理员作废（填写原因）
+    Done --> Processing: 原经办人 / 学校管理员撤销答复（填写原因）
+    Done --> Processing: 学生选择未解决 / 需继续整改
+    Done --> Done: 部门主动整改反馈 / 评价 / 追评 / 学生确认已解决 / 部门关闭
+    Cancelled --> Cancelled: 任何办理请求被拒绝
+    Done --> [*]
+    Cancelled --> [*]
+
+    note right of Supervised
+      督办中为系统内部主状态，
+      学生端映射显示为处理中，
+      不展示督办信息。
+    end note
+    note right of Done
+      “已评价”是评价标记，
+      不是第五个主状态。
+    end note

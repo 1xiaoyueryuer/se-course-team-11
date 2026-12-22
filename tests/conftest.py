@@ -182,27 +182,34 @@ def _run_migrations(env: dict[str, str]) -> None:
             raise AssertionError(f"缺少 {db_env} 环境变量")
 
 
-def _seed_identity(env: dict[str, str]) -> str:
-    """用真实种子脚本预置模拟账号（管理员抓不到就整轮测试无意义）。"""
+def _run_seed(env: dict[str, str], module: str) -> str:
+    """用真实种子脚本预置模拟数据（没有管理员或目录数据，整轮测试就无从验证）。"""
 
-    seed_env = {
-        **env,
-        "SEED_ADMIN_PASSWORD": SEED_ADMIN_PASSWORD,
-        "SEED_DEMO_PASSWORD": SEED_DEMO_PASSWORD,
-    }
     result = subprocess.run(
-        [sys.executable, "-m", "identity_service.seed"],
+        [sys.executable, "-m", module],
         cwd=REPO_ROOT,
-        env=seed_env,
+        env=env,
         capture_output=True,
         text=True,
     )
     if result.returncode != 0:
         raise AssertionError(
-            f"identity 种子失败（退出码 {result.returncode}）：\n"
+            f"{module} 种子失败（退出码 {result.returncode}）：\n"
             f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         )
     return result.stdout
+
+
+def _seed_all(env: dict[str, str]) -> None:
+    _run_seed(
+        {
+            **env,
+            "SEED_ADMIN_PASSWORD": SEED_ADMIN_PASSWORD,
+            "SEED_DEMO_PASSWORD": SEED_DEMO_PASSWORD,
+        },
+        "identity_service.seed",
+    )
+    _run_seed(env, "directory_service.seed")
 
 
 def _start_process(command: list[str], env: dict[str, str], log_path: Path) -> subprocess.Popen:
@@ -256,7 +263,7 @@ def platform() -> Platform:
     }
     migration_env = {**base_env, **{db_env: role_urls[domain] for domain, _, db_env, _ in SERVICES}}
     _run_migrations(migration_env)
-    _seed_identity(migration_env)
+    _seed_all(migration_env)
 
     service_ports = {domain: free_port() for domain in DOMAINS}
     gateway_port = free_port()
@@ -272,6 +279,9 @@ def platform() -> Platform:
             **base_env,
             db_env: role_urls[domain],
         }
+        if domain == "directory":
+            # 目录的管理动作会用身份服务的内部投影复核管理员状态。
+            env["IDENTITY_BASE_URL"] = f"http://127.0.0.1:{service_ports['identity']}"
         process = _start_process(
             [
                 sys.executable,

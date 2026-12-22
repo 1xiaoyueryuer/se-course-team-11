@@ -36,6 +36,7 @@ DOMAIN_PREFIXES: dict[str, tuple[str, ...]] = {
         "/api/v1/topic-units",
         "/api/v1/calendar",
         "/api/v1/deadline-settings",
+        "/api/v1/directory-audits",
         "/api/v1/faq",
     ),
     "consultation": (

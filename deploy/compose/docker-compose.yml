@@ -80,18 +80,22 @@ services:
       retries: 10
       start_period: 30s
 
-  # 一次性预置模拟账号（幂等：已存在的账号只报告不覆盖）。口令取自本地 .env，无默认真值。
-  identity-seed:
+  # 一次性预置模拟数据（幂等：已存在的条目只报告不覆盖）。口令取自本地 .env，无默认真值。
+  seed:
     <<: *service-defaults
     restart: "no"
-    command: sh -c "python -m identity_service.seed"
+    command: sh -c "python -m identity_service.seed && python -m directory_service.seed"
     environment:
       <<: *service-env
       IDENTITY_DATABASE_URL: *identity-dsn
+      DIRECTORY_DATABASE_URL: postgresql+psycopg://se_directory:${SE_SERVICE_PASSWORD:-se_course_dev_password}@db:5432/se_course
+      IDENTITY_BASE_URL: http://identity:8001
       SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-dev-seed-admin-password}
       SEED_DEMO_PASSWORD: ${SEED_DEMO_PASSWORD:-dev-seed-demo-password}
     depends_on:
       identity:
+        condition: service_healthy
+      directory:
         condition: service_healthy
 
   directory:
@@ -102,6 +106,7 @@ services:
     environment:
       <<: *service-env
       DIRECTORY_DATABASE_URL: postgresql+psycopg://se_directory:${SE_SERVICE_PASSWORD:-se_course_dev_password}@db:5432/se_course
+      IDENTITY_BASE_URL: http://identity:8001
     ports:
       - "127.0.0.1:8002:8002"
     healthcheck:

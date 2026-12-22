@@ -8,6 +8,7 @@
 - 上一轮探索性微服务实现（网关＋ identity／consultation／knowledge、三个独立库、单 SPA）**未先读需求文档**，服务划分、数据库形态、前端形态、契约与状态机均与需求不一致。按 2026-12-22 负责人决定**已撤回**：`member/d` 以提交 `5cf2e87` 把工作树切回 `origin/main`（`ea4313d`）基线（快进推送，未 force、未改写历史），旧实现保留在 tag `archive/microservice-attempt-v1` 与已关闭的 PR #4。
 - 正在**按需求文档重做**：目标部署形态为网关＋ `identity`／`directory`／`consultation`／`notification`／`analytics`／`ai` 六个业务服务，同一个 PostgreSQL 内六 schema＋独立数据库账号，三套独立前端。决定见 [ADR-04](docs/确认与决策记录.md)，现状差异与落地顺序见 [骨架与需求差距清单](docs/architecture/02_骨架与需求差距清单.md)，执行说明与可复用资产见 [交接报告](docs/architecture/03_基于需求文档的微服务重构交接报告.md)。
 - 文档编号已收敛：`docs/features/` 只保留 F01—F06 正式编号；旧 S1 五份与上一轮 F06/F07 已归档，见 [归档说明](docs/archive/README.md)。
+- **M1（骨架重建）已落地并本机验证**：`backend/gateway`＋六个 `backend/services/*-service`＋`backend/shared`；统一错误信封（`code`／`message`／`request_id`／可选 `field_errors`）、`Idempotency-Key`、分页、内部令牌与内部调用、日志脱敏、逐服务 `/healthz`；`deploy/compose` 一条命令起 PostgreSQL、db-init 与七个部署单元；单库六 schema＋六个独立数据库账号，跨 schema 直查在数据库层被拒绝。实际改动、执行命令与验证结果见 [04 重建骨架代码实施方案](docs/architecture/04_重建骨架代码实施方案.md)。S1 模块化单体后端与其验收测试在本阶段被新骨架取代，历史留在 Git 与 [S1 记录](docs/传统前后端骨架开工要求.md)。
 - 本地私有语料在 `data/private/yjt_dataset/`（不提交 Git），采集操作见 [data/SKILL.md](data/SKILL.md)；来源、授权与时效边界见[需求规格说明书 §1.6](docs/requirements/01_需求规格说明书.md)。
 
 ## 从这里开始
@@ -21,17 +22,24 @@
 ## 当前目录（实际）
 
 ```text
-AGENTS.md                    智能体规则的唯一入口
-CONTRIBUTING.md              Git、PR 和人工审核流程
+AGENTS.md                     智能体规则的唯一入口
+CONTRIBUTING.md               Git、PR 和人工审核流程
 README.md                     项目入口与本机运行说明
-docker-compose.yml            本地 PostgreSQL 16（重做后含七个后端部署单元）
-docker/                       服务镜像与数据库初始化脚本
-backend/                      当前为 S1 模块化单体；M1 起替换为 gateway/、services/*-service/、shared/
+backend/                      后端工作区（一个 uv 工作区、一个锁文件）
+  pyproject.toml              工作区根，成员为 shared、gateway、services/*
+  shared/                     se_course_common：横切契约与工具，不放业务实体
+  gateway/                    API 网关：唯一对外入口，不连数据库
+  services/<域>-service/       六个业务服务，各自独立 Alembic 与数据库账号
+  tests/                      共享包单元测试
+deploy/
+  compose/docker-compose.yml  本地编排：PostgreSQL＋db-init＋六个服务＋网关
+  docker/Dockerfile.services  七个部署单元共用镜像
+  postgres/init-databases.sh  建库、六个 schema 与六个登录角色（幂等）
 frontend/                     当前为 S1 单 SPA；M2 起拆为 student-web/、unit-web/、admin-web/
+tests/                        真实进程＋真实 PostgreSQL 的边界与契约测试
 docs/                         需求、架构、功能方案、模板与证据（见 docs/README.md）
   archive/                    旧 S1 与上一轮实现的归档文档（见 archive/README.md）
 data/                         采集脚本、可复用 skill 与本地私有数据（data/private/ 不入库）
-tests/                        跨模块集成与验收用例
 scripts/                      仓库约定检查与本地辅助脚本
 work/                         本地临时材料，不提交
 ```
@@ -56,55 +64,78 @@ work/                         本地临时材料，不提交
 
 ## 本地运行
 
-### 重做期间（当前可跑的 S1 基线）
-
-重做的新骨架尚未落地，此阶段以重置后的 S1 单体命令本地运行（仓库根目录开始）：
+### 一条命令起全部（PostgreSQL＋六个服务＋网关）
 
 ```bash
-# 1. 数据库
-docker compose up -d db
+# 仓库根目录；首次会构建服务镜像，随后六个服务各自迁移自己的 schema
+docker compose -f deploy/compose/docker-compose.yml up -d --build
 
-# 2. 后端
-cd backend
-cp .env.example .env            # 按需修改 DATABASE_URL、JWT_SECRET、UPLOAD_DIR
-uv sync
-uv run alembic upgrade head
-SEED_STAFF_PASSWORD=<本地口令> uv run python -m app.seed
-uv run uvicorn app.main:app --reload --port 8000
-
-# 3. 前端（另开终端）
-cd frontend
-cp .env.example .env
-pnpm install
-pnpm dev                        # http://localhost:5173，/api 代理到 8000
+# 健康检查：网关聚合六个上游，任一不可用返回 503（不会谎报健康）
+curl http://127.0.0.1:8080/healthz
 ```
 
-- 单位账号由种子脚本创建，用户名为 `backend/app/seed/units.csv` 中的单位编码，初始密码取自 `SEED_STAFF_PASSWORD`；未提供该变量时种子脚本报错退出。
-- 上传文件写入 `UPLOAD_DIR`（样例为仓库根目录 `var/uploads`，已被 Git 忽略），读取需登录且按问题可见性鉴权。
-- 后端接口文档：`http://127.0.0.1:8000/docs`。
+环境变量样例见 `deploy/compose/.env.example`（无真实值）；不提供时使用其中的开发默认值。业务服务端口只绑定 `127.0.0.1`，浏览器只访问网关 8080。
 
-### 重做后（M1 起）
+- 本机验证情况（2026-12-23）：`db` 与 `db-init` 已实测（六 schema、六账号、退出码 0）；镜像构建需要 Docker 守护进程拉取 `python:3.12-slim`，本机守护进程当前无法访问 registry（`dialing registry-1.docker.io:443 ... no HTTPS proxy`），因此**七个部署单元的容器端到端启动未验证**，服务本身以本机进程＋真实 PostgreSQL 验证（见 [04 方案 §9.2](docs/architecture/04_重建骨架代码实施方案.md)）。
 
-新骨架落地时在本节原位替换为网关＋六服务＋三套前端的启动命令（一个 compose 起 PostgreSQL 与七个后端部署单元、三个前端各自 `vite`），并写清每服务 `/healthz`、迁移与种子命令。**在落地并经本机验证前，不在本文件写未经验证的命令。**
+### 本机直接跑（改代码时更快）
+
+```bash
+# 1. 只起数据库与初始化：数据库 se_course、六个 schema 与六个登录角色（幂等，可重复执行）
+docker compose -f deploy/compose/docker-compose.yml up -d db db-init
+
+# 2. 后端依赖：一个 uv 工作区装齐共享包、网关与六个服务
+uv sync --project backend
+
+# 3. 公共环境变量（每个服务另有自己的 <域>_DATABASE_URL，取值见各服务 .env.example）
+export JWT_SECRET=<至少 32 字符>        # PowerShell: $env:JWT_SECRET = '<至少 32 字符>'
+export INTERNAL_TOKEN=<服务间共享令牌>
+
+# 4. 迁移：每个服务用自己的账号迁移自己的 schema
+for s in identity directory consultation notification analytics ai; do
+  uv run --project backend alembic -c backend/services/$s-service/alembic.ini upgrade head
+done
+
+# 5. 起服务（各开一个终端；网关最后起，上游地址默认为 127.0.0.1:8001—8006）
+uv run --project backend uvicorn identity_service.main:app --port 8001
+uv run --project backend uvicorn directory_service.main:app --port 8002
+uv run --project backend uvicorn consultation_service.main:app --port 8003
+uv run --project backend uvicorn notification_service.main:app --port 8004
+uv run --project backend uvicorn analytics_service.main:app --port 8005
+uv run --project backend uvicorn ai_service.main:app --port 8006
+uv run --project backend uvicorn gateway.main:app --port 8080
+```
+
+- 数据库隔离不是靠代码约定：`se_identity` 等六个账号只被授予自己 schema 的权限，`search_path` 固定为本服务 schema，跨 schema 直查报 `permission denied`。
+- `/healthz` 会真实执行一次数据库连通检查；数据库不可达时返回 503 与统一错误信封。
+- 接口文档：各服务 `http://127.0.0.1:<端口>/docs`；对外只应通过网关访问 `/api/v1/*`，`/internal/*` 不对外。
+- F01—F06 的业务接口与页面按 M2—M4 逐个落地，尚未实现前访问对应路径得到统一的 404 信封。
+- 上一轮 S1 单体（`app.main:app`、单 SPA）的命令与记录见 [S1 开工要求](docs/传统前后端骨架开工要求.md)「13. S1 验收记录」，其代码已由本轮骨架取代，历史在 Git 与 tag `archive/microservice-attempt-v1`。
 
 ## 测试与检查
 
 ```bash
-# 当前 S1 基线（测试直连真实 PostgreSQL，不使用 SQLite）
-docker compose up -d db
-docker compose exec db createdb -U postgres se_course_test
-cd backend && uv run pytest                      # 后端单元测试
-cd .. && uv run --project backend pytest tests    # 根目录 S1 跨模块验收
-cd frontend && pnpm build                         # 前端类型检查与构建
+# 边界与契约测试：真实 PostgreSQL＋七个真实 uvicorn 进程（自建 se_course_it_test 与六个测试账号）
+docker compose -f deploy/compose/docker-compose.yml up -d db db-init
+export IT_POSTGRES_ADMIN_URL=postgresql+psycopg://postgres:postgres@127.0.0.1:5432/postgres
+uv sync --project backend
+uv run --project backend pytest -c backend/pyproject.toml tests            # 集成：边界、契约、幂等
+
+# 共享包单元测试（不连数据库）
+uv run --project backend pytest -c backend/pyproject.toml backend/tests
+
+# 前端（当前仍是 S1 单 SPA；M2 起改为三套各自构建）
+cd frontend && pnpm install && pnpm build
 
 # 仓库约定（任意阶段都适用）
 python scripts/check_repository.py
 python scripts/check_repository.py --check-head   # 校验当前提交标题
 ```
 
-- 后端测试默认连接 `postgresql+psycopg://postgres:postgres@127.0.0.1:5432/se_course_test`，可用 `DATABASE_URL` 覆盖；库名必须以 `_test` 结尾，避免误清空开发库。
-- GitHub Actions 检查新增提交与 PR 的中文标题、PR 是否来自四个固定成员分支，并运行后端测试、S1 验收测试与前端构建；自动检查只覆盖部分形式约定，功能完整性与修改范围仍需人工审核。
-- 重做期间新服务的测试命令随 M1 落地原位更新。
+- 集成测试默认连接 `postgresql+psycopg://postgres:postgres@127.0.0.1:5432/postgres`，可用 `IT_POSTGRES_ADMIN_URL` 覆盖；测试库名固定为 `se_course_it_test`（以 `_test` 结尾）并在每次运行前重建，不会动开发库。本机该端口被占用时，可用 `deploy/compose` 的覆盖文件换端口。
+- 测试覆盖：六个服务与网关的真实 `/healthz`；**每个账号对自己 schema 可建表、对他人 schema 的读写均被数据库拒绝**；迁移版本表落在各自 schema；网关不代理 `/internal/*`；上游不可用时返回 503 而非空数据；`request_id` 生成与透传；错误信封只含 `code`／`message`／`request_id`（字段级失败才带 `field_errors`）；分页默认值与上限；幂等键重复与冲突。
+- GitHub Actions 检查中文标题、PR 是否来自四个固定成员分支，并运行共享包单测、真实 PostgreSQL 集成测试、compose 配置与初始化脚本语法检查、前端构建；自动检查只覆盖部分形式约定，功能完整性与修改范围仍需人工审核。
+- 前端三套拆分后的测试命令在 M2—M3 落地时原位更新。
 
 ## 组员给智能体的开工提示
 

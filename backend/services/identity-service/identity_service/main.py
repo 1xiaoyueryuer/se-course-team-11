@@ -1,7 +1,6 @@
 """身份与权限服务应用入口。
 
-M1 只提供统一契约（错误信封、``request_id``、CORS）与 ``/healthz``；
-F0x 的业务路由按功能方案在本服务内加入。
+对外路由挂在 ``/api/v1`` 下（经网关访问），内部投影挂在 ``/internal`` 下且不经网关暴露。
 """
 
 from contextlib import asynccontextmanager
@@ -10,10 +9,13 @@ from fastapi import FastAPI
 
 from identity_service.config import get_settings
 from identity_service.db import get_database
+from identity_service.router_admin import router as admin_router
+from identity_service.router_auth import router as auth_router
+from identity_service.router_internal import router as internal_router
 from se_course_common.web import create_service_app
 
 SERVICE_NAME = "identity"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 
 @asynccontextmanager
@@ -33,6 +35,9 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
         health_checks=[("database", get_database().check)],
     )
+    app.include_router(auth_router, prefix="/api/v1")
+    app.include_router(admin_router, prefix="/api/v1")
+    app.include_router(internal_router)
     return app
 
 

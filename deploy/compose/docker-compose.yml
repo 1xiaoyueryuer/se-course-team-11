@@ -1,9 +1,10 @@
-# 本地演示编排：PostgreSQL 16（单库六 schema）＋六个业务服务＋网关。
+# 本地演示编排：PostgreSQL 16（单库六 schema）＋六个业务服务＋网关＋账号种子。
 # 用法（仓库根目录）：
 #   docker compose -f deploy/compose/docker-compose.yml up -d db db-init
 #   docker compose -f deploy/compose/docker-compose.yml up -d
 # 环境变量样例见 deploy/compose/.env.example。浏览器只访问网关 8080；
 # 业务服务端口只绑定 127.0.0.1 供本地调试与集成测试。
+# 端口 5432／8080 已被其他项目占用时，用本地覆盖文件改绑主机端口（不要改本文件）。
 name: se-course-team-11
 
 x-service-env: &service-env
@@ -25,11 +26,11 @@ x-service-defaults: &service-defaults
       condition: service_completed_successfully
 
 x-db-password: &db-password ${SE_SERVICE_PASSWORD:-se_course_dev_password}
+x-identity-dsn: &identity-dsn postgresql+psycopg://se_identity:${SE_SERVICE_PASSWORD:-se_course_dev_password}@db:5432/se_course
 
 services:
   db:
     image: postgres:16-alpine
-    container_name: se-course-db
     environment:
       POSTGRES_DB: se_course
       POSTGRES_USER: postgres
@@ -47,7 +48,6 @@ services:
 
   db-init:
     image: postgres:16-alpine
-    container_name: se-course-db-init
     restart: "no"
     depends_on:
       db:
@@ -65,13 +65,12 @@ services:
 
   identity:
     <<: *service-defaults
-    container_name: se-course-identity
     command: >
       sh -c "alembic -c services/identity-service/alembic.ini upgrade head &&
       uvicorn identity_service.main:app --host 0.0.0.0 --port 8001"
     environment:
       <<: *service-env
-      IDENTITY_DATABASE_URL: postgresql+psycopg://se_identity:${SE_SERVICE_PASSWORD:-se_course_dev_password}@db:5432/se_course
+      IDENTITY_DATABASE_URL: *identity-dsn
     ports:
       - "127.0.0.1:8001:8001"
     healthcheck:
@@ -81,9 +80,22 @@ services:
       retries: 10
       start_period: 30s
 
+  # 一次性预置模拟账号（幂等：已存在的账号只报告不覆盖）。口令取自本地 .env，无默认真值。
+  identity-seed:
+    <<: *service-defaults
+    restart: "no"
+    command: sh -c "python -m identity_service.seed"
+    environment:
+      <<: *service-env
+      IDENTITY_DATABASE_URL: *identity-dsn
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-dev-seed-admin-password}
+      SEED_DEMO_PASSWORD: ${SEED_DEMO_PASSWORD:-dev-seed-demo-password}
+    depends_on:
+      identity:
+        condition: service_healthy
+
   directory:
     <<: *service-defaults
-    container_name: se-course-directory
     command: >
       sh -c "alembic -c services/directory-service/alembic.ini upgrade head &&
       uvicorn directory_service.main:app --host 0.0.0.0 --port 8002"
@@ -101,7 +113,6 @@ services:
 
   consultation:
     <<: *service-defaults
-    container_name: se-course-consultation
     command: >
       sh -c "alembic -c services/consultation-service/alembic.ini upgrade head &&
       uvicorn consultation_service.main:app --host 0.0.0.0 --port 8003"
@@ -122,7 +133,6 @@ services:
 
   notification:
     <<: *service-defaults
-    container_name: se-course-notification
     command: >
       sh -c "alembic -c services/notification-service/alembic.ini upgrade head &&
       uvicorn notification_service.main:app --host 0.0.0.0 --port 8004"
@@ -140,7 +150,6 @@ services:
 
   analytics:
     <<: *service-defaults
-    container_name: se-course-analytics
     command: >
       sh -c "alembic -c services/analytics-service/alembic.ini upgrade head &&
       uvicorn analytics_service.main:app --host 0.0.0.0 --port 8005"
@@ -158,7 +167,6 @@ services:
 
   ai:
     <<: *service-defaults
-    container_name: se-course-ai
     command: >
       sh -c "alembic -c services/ai-service/alembic.ini upgrade head &&
       uvicorn ai_service.main:app --host 0.0.0.0 --port 8006"
@@ -181,7 +189,6 @@ services:
     build:
       context: ../..
       dockerfile: deploy/docker/Dockerfile.services
-    container_name: se-course-gateway
     restart: unless-stopped
     command: >
       uvicorn gateway.main:app --host 0.0.0.0 --port 8080

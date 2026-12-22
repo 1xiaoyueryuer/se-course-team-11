@@ -35,6 +35,10 @@ ROLE_PREFIX = "se_it_"
 ROLE_PASSWORD = "it_dev_password"
 JWT_SECRET = "integration-test-jwt-secret-at-least-32-chars"
 INTERNAL_TOKEN = "integration-test-internal-token"
+# 集成测试用的模拟账号口令：只在测试进程内使用，不写入仓库配置样例之外的地方。
+SEED_ADMIN_USERNAME = "admin"
+SEED_ADMIN_PASSWORD = "it-admin-password-123"
+SEED_DEMO_PASSWORD = "it-demo-password-123"
 
 # (域名, 包名, 数据库环境变量, 迁移配置)
 SERVICES: tuple[tuple[str, str, str, str], ...] = (
@@ -84,6 +88,9 @@ class Platform:
     role_urls: dict[str, str] = field(default_factory=dict)
     processes: list[subprocess.Popen] = field(default_factory=list)
     logs: dict[str, Path] = field(default_factory=dict)
+    seed_admin: str = SEED_ADMIN_USERNAME
+    seed_admin_password: str = SEED_ADMIN_PASSWORD
+    seed_demo_password: str = SEED_DEMO_PASSWORD
 
     def url(self, domain: str) -> str:
         return self.service_urls[domain]
@@ -175,6 +182,29 @@ def _run_migrations(env: dict[str, str]) -> None:
             raise AssertionError(f"缺少 {db_env} 环境变量")
 
 
+def _seed_identity(env: dict[str, str]) -> str:
+    """用真实种子脚本预置模拟账号（管理员抓不到就整轮测试无意义）。"""
+
+    seed_env = {
+        **env,
+        "SEED_ADMIN_PASSWORD": SEED_ADMIN_PASSWORD,
+        "SEED_DEMO_PASSWORD": SEED_DEMO_PASSWORD,
+    }
+    result = subprocess.run(
+        [sys.executable, "-m", "identity_service.seed"],
+        cwd=REPO_ROOT,
+        env=seed_env,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise AssertionError(
+            f"identity 种子失败（退出码 {result.returncode}）：\n"
+            f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+        )
+    return result.stdout
+
+
 def _start_process(command: list[str], env: dict[str, str], log_path: Path) -> subprocess.Popen:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     handle = log_path.open("w", encoding="utf-8")
@@ -226,6 +256,7 @@ def platform() -> Platform:
     }
     migration_env = {**base_env, **{db_env: role_urls[domain] for domain, _, db_env, _ in SERVICES}}
     _run_migrations(migration_env)
+    _seed_identity(migration_env)
 
     service_ports = {domain: free_port() for domain in DOMAINS}
     gateway_port = free_port()

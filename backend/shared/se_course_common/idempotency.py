@@ -8,6 +8,7 @@
 import hashlib
 import json
 import logging
+from collections.abc import Callable
 from typing import Annotated, Any
 
 from fastapi import Header
@@ -173,3 +174,42 @@ class IdempotencyStore:
         )
         self._session.commit()
         return int(result.rowcount or 0)
+
+
+def run_idempotent_write(
+    *,
+    session: Session,
+    schema: str,
+    scope: str,
+    user_id: int,
+    key: str | None,
+    payload: Any,
+    action: Callable[[], dict],
+    status_code: int = 200,
+) -> tuple[int, dict]:
+    """执行一次写操作，并在提供幂等键时复用首次结果。
+
+    ``action`` 只做写入并返回可直接返回的响应体，**不要自行提交**；本函数在写入幂等记录后
+    统一提交，使业务写入与幂等记录在同一事务落库。提交失败会抛出异常，调用方据此返回错误，
+    不会出现“响应成功但没保存”。
+    """
+
+    if key is None:
+        body = action()
+        session.commit()
+        return status_code, body
+    store = IdempotencyStore(session, schema=schema, scope=scope)
+    request_fingerprint = fingerprint(payload)
+    replay = store.replay(user_id=user_id, key=key, request_fingerprint=request_fingerprint)
+    if replay is not None:
+        return int(replay["status_code"]), dict(replay["body"])
+    body = action()
+    store.record(
+        user_id=user_id,
+        key=key,
+        request_fingerprint=request_fingerprint,
+        status_code=status_code,
+        response_body=body,
+    )
+    session.commit()
+    return status_code, body

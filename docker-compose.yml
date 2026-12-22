@@ -3,7 +3,7 @@ services:
     image: postgres:16-alpine
     container_name: se-course-db
     environment:
-      POSTGRES_DB: postgres
+      POSTGRES_DB: se_course
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
       TZ: UTC
@@ -12,159 +12,10 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d se_course"]
       interval: 5s
       timeout: 3s
       retries: 10
 
-  db-init:
-    image: postgres:16-alpine
-    restart: "no"
-    depends_on:
-      db:
-        condition: service_healthy
-    environment:
-      PGPASSWORD: postgres
-      TZ: UTC
-    volumes:
-      - ./docker/postgres/init-databases.sh:/init-databases.sh:ro
-    entrypoint: ["sh", "/init-databases.sh"]
-
-  identity:
-    build:
-      context: .
-      dockerfile: docker/Dockerfile.services
-    working_dir: /app/services
-    command: >
-      sh -c "alembic -c identity/alembic.ini upgrade head &&
-      uvicorn identity_service.main:app --host 0.0.0.0 --port 8001"
-    environment: &service-env
-      JWT_SECRET: ${JWT_SECRET:-dev-compose-jwt-secret-at-least-32-characters}
-      JWT_TTL_MINUTES: ${JWT_TTL_MINUTES:-720}
-      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-dev-compose-internal-token}
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
-    ports:
-      - "127.0.0.1:8001:8001"
-    depends_on:
-      db:
-        condition: service_healthy
-      db-init:
-        condition: service_completed_successfully
-    healthcheck:
-      test:
-        - CMD
-        - python
-        - -c
-        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/healthz', timeout=3)"
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 20s
-
-  consultation:
-    build:
-      context: .
-      dockerfile: docker/Dockerfile.services
-    working_dir: /app/services
-    command: >
-      sh -c "alembic -c consultation/alembic.ini upgrade head &&
-      uvicorn consultation_service.main:app --host 0.0.0.0 --port 8002"
-    environment:
-      <<: *service-env
-      CONSULTATION_DATABASE_URL: postgresql+psycopg://postgres:postgres@db:5432/se_course_consultation
-      IDENTITY_BASE_URL: http://identity:8001
-      UPLOAD_DIR: /app/var/uploads
-    volumes:
-      - uploads:/app/var/uploads
-    ports:
-      - "127.0.0.1:8002:8002"
-    depends_on:
-      db:
-        condition: service_healthy
-      db-init:
-        condition: service_completed_successfully
-      identity:
-        condition: service_healthy
-    healthcheck:
-      test:
-        - CMD
-        - python
-        - -c
-        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/healthz', timeout=3)"
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 20s
-
-  knowledge:
-    build:
-      context: .
-      dockerfile: docker/Dockerfile.services
-    working_dir: /app/services
-    command: >
-      sh -c "alembic -c knowledge/alembic.ini upgrade head &&
-      uvicorn knowledge_service.main:app --host 0.0.0.0 --port 8003"
-    environment:
-      <<: *service-env
-      KNOWLEDGE_DATABASE_URL: postgresql+psycopg://postgres:postgres@db:5432/se_course_knowledge
-      IDENTITY_BASE_URL: http://identity:8001
-      UPLOAD_DIR: /app/var/uploads/knowledge
-    volumes:
-      - uploads:/app/var/uploads
-    ports:
-      - "127.0.0.1:8003:8003"
-    depends_on:
-      db:
-        condition: service_healthy
-      db-init:
-        condition: service_completed_successfully
-      identity:
-        condition: service_healthy
-    healthcheck:
-      test:
-        - CMD
-        - python
-        - -c
-        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/healthz', timeout=3)"
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 20s
-
-  gateway:
-    build:
-      context: .
-      dockerfile: docker/Dockerfile.services
-    working_dir: /app/services
-    command: >
-      uvicorn gateway_service.main:app --host 0.0.0.0 --port 8080
-    environment:
-      IDENTITY_BASE_URL: http://identity:8001
-      CONSULTATION_BASE_URL: http://consultation:8002
-      KNOWLEDGE_BASE_URL: http://knowledge:8003
-      UPSTREAM_TIMEOUT_SECONDS: ${UPSTREAM_TIMEOUT_SECONDS:-30}
-      MAX_REQUEST_MB: ${MAX_REQUEST_MB:-20}
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
-    ports:
-      - "8080:8080"
-    depends_on:
-      identity:
-        condition: service_healthy
-      consultation:
-        condition: service_healthy
-      knowledge:
-        condition: service_healthy
-    healthcheck:
-      test:
-        - CMD
-        - python
-        - -c
-        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=5)"
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 20s
-
 volumes:
   pgdata:
-  uploads:

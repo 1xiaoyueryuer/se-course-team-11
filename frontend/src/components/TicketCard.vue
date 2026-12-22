@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { computed } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 
@@ -10,37 +9,22 @@ import { displayStudentName, formatDateTime } from "@/utils/format";
 const props = withDefaults(
   defineProps<{
     ticket: TicketCardData;
-    to?: string;
+    to: string;
     showStudent?: boolean;
     showImageCount?: boolean;
     showContactPhone?: boolean;
-    showPublicNo?: boolean;
-    createdLabel?: string;
   }>(),
   {
-    to: "",
     showStudent: false,
     showImageCount: false,
     showContactPhone: false,
-    showPublicNo: true,
-    createdLabel: "提交",
   },
 );
-
-const emit = defineEmits<{ (e: "open"): void }>();
-
-// 直接写 props.createdLabel 会被模板编译器按默认值折叠，故经 computed 取值。
-const timesLabel = computed(() => props.createdLabel || "提交");
-const showNo = computed(() => props.showPublicNo && Boolean(props.ticket.public_no));
 
 const router = useRouter();
 
 function go(): void {
-  if (props.to) {
-    void router.push(props.to);
-    return;
-  }
-  emit("open");
+  void router.push(props.to);
 }
 
 async function copyPhone(): Promise<void> {
@@ -69,7 +53,7 @@ async function copyPhone(): Promise<void> {
     @keydown.enter="go"
   >
     <div class="card-top">
-      <span v-if="showNo" class="public-no">{{ ticket.public_no }}</span>
+      <span class="public-no">{{ ticket.public_no }}</span>
       <StatusTag :status="ticket.status" />
     </div>
 
@@ -87,7 +71,7 @@ async function copyPhone(): Promise<void> {
 
     <div class="footer">
       <div class="times">
-        <span>{{ timesLabel }} {{ formatDateTime(ticket.created_at) }}</span>
+        <span>提交 {{ formatDateTime(ticket.created_at) }}</span>
         <span v-if="ticket.last_event_at">
           最近进展 {{ formatDateTime(ticket.last_event_at) }}
         </span>
@@ -135,21 +119,9 @@ async function copyPhone(): Promise<void> {
 .footer {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-}
-
-.card-top {
-  justify-content: flex-start;
-}
-
-.card-top > :last-child {
-  margin-left: auto;
-}
-
-.meta,
-.footer {
-  justify-content: space-between;
 }
 
 .public-no {

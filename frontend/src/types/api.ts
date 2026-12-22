@@ -212,8 +212,7 @@ export interface TicketEventResult {
 export interface TicketCardData {
   id: number;
   public_no: string;
-  // 学生提问带单位目录的 id；意见通历史问答只有单位名称，故 id 可缺省。
-  unit?: { id?: number; name: string };
+  unit?: UnitBrief;
   content_excerpt: string;
   status: TicketStatus;
   created_at: string;
@@ -223,94 +222,10 @@ export interface TicketCardData {
   contact_phone?: string;
 }
 
-// --- F07 问题广场聚合展示 ---
-
-export type SquareSource = "ticket" | "qa";
-
-export interface SquareItem extends TicketCardData {
-  kind: SquareSource;
-}
-
 export interface ApiErrorBody {
   error: {
     code: string;
     message: string;
     details: Record<string, unknown> | null;
   };
-}
-
-// --- F07 意见通问答 ---
-
-export type QaStatus = "submitted" | "replied" | "closed";
-
-export type QaEventStatus = "submitted" | "replied" | "closed" | "followup";
-
-export interface KnowledgeQaItem {
-  id: number;
-  consultation_id: string;
-  unit_name: string;
-  question_excerpt: string;
-  answer_excerpt: string | null;
-  status: QaStatus;
-  asked_at: string | null;
-  answered_at: string | null;
-  event_count: number;
-  image_count: number;
-  collected_at: string;
-}
-
-export interface KnowledgeQaListResponse {
-  items: KnowledgeQaItem[];
-  total: number;
-  page: number;
-  page_size: number;
-}
-
-export interface KnowledgeQaImage {
-  id: number;
-  original_name: string;
-  mime: string;
-  byte_size: number;
-}
-
-export interface KnowledgeQaEvent {
-  id: number;
-  seq: number;
-  status_code: QaEventStatus;
-  status_text: string;
-  occurred_at: string | null;
-  unit_label: string;
-  unit_name: string;
-  content_label: string;
-  content: string | null;
-  images: KnowledgeQaImage[];
-}
-
-export interface KnowledgeQaCore {
-  id: number;
-  consultation_id: string;
-  unit_name: string;
-  question: string;
-  answer: string | null;
-  status: QaStatus;
-  asked_at: string | null;
-  answered_at: string | null;
-  source_url: string;
-  collected_at: string;
-  event_count: number;
-  image_count: number;
-}
-
-export interface KnowledgeQaDetail {
-  qa: KnowledgeQaCore;
-  events: KnowledgeQaEvent[];
-}
-
-export interface KnowledgeQaListParams {
-  unit_name?: string;
-  status?: QaStatus;
-  keyword?: string;
-  page?: number;
-  page_size?: number;
-  sort?: TicketSort;
 }

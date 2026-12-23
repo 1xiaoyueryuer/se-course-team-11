@@ -1,0 +1,297 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import { ElMessage } from 'element-plus'
+import { useRoute, useRouter } from 'vue-router'
+import { newIdempotencyKey, toApiError } from '@/api/client'
+import {
+  addContactRecord, claimConsultation, closeConsultation, fetchUnitConsultation,
+  finalReply, nominateFaq, publishProgress, readPhone, supplementRequest,
+  transferConsultation, withdrawReply,
+} from '@/api/consultation'
+import type { UnitConsultationDetail } from '@/types/api'
+
+const route = useRoute()
+const router = useRouter()
+const id = Number(route.params.id)
+
+const detail = ref<UnitConsultationDetail | null>(null)
+const loading = ref(false)
+const actionError = ref('')
+
+const progressVisible = ref(false)
+const progressBody = ref('')
+const progressPublicBody = ref('')
+const progressSaving = ref(false)
+
+const replyVisible = ref(false)
+const replyBody = ref('')
+const replyPublicBody = ref('')
+const replySaving = ref(false)
+
+const transferVisible = ref(false)
+const transferTargetId = ref<number | null>(null)
+const transferReason = ref('')
+const transferSaving = ref(false)
+
+const supplementVisible = ref(false)
+const supplementReason = ref('')
+const supplementSaving = ref(false)
+
+const contactVisible = ref(false)
+const contactMethod = ref('phone')
+const contactResult = ref('')
+const contactPublic = ref(true)
+const contactSaving = ref(false)
+
+const faqVisible = ref(false)
+const faqReason = ref('')
+const faqSaving = ref(false)
+
+const phoneNum = ref<string | null>(null)
+const phoneLoading = ref(false)
+
+const canClaim = computed(() => detail.value?.status === 'pending' && !detail.value?.claimed)
+const canAct = computed(() => detail.value?.status === 'processing' || detail.value?.status === 'supervising')
+
+const STATUS_LABELS: Record<string, string> = {
+  pending: '待受理', processing: '办理中', supervising: '办理中', closed: '已办结', cancelled: '已取消',
+}
+const METHODS: Record<string, string> = {
+  phone: '电话', sms: '短信', email: '邮件', onsite: '现场', other: '其他',
+}
+
+onMounted(async () => { await loadDetail() })
+
+async function loadDetail(): Promise<void> {
+  loading.value = true; actionError.value = ''
+  try { detail.value = await fetchUnitConsultation(id) } catch (error) { ElMessage.error(toApiError(error).message) }
+  finally { loading.value = false }
+}
+
+async function handleClaim(): Promise<void> {
+  if (!detail.value) return
+  try { detail.value = await claimConsultation(detail.value.id, newIdempotencyKey()); ElMessage.success('已认领') }
+  catch (error) { actionError.value = toApiError(error).message }
+}
+
+async function handleProgress(): Promise<void> {
+  if (!detail.value) return
+  progressSaving.value = true
+  try {
+    detail.value = await publishProgress(detail.value.id, { body: progressBody.value, public_body: progressPublicBody.value || undefined }, newIdempotencyKey())
+    progressVisible.value = false; progressBody.value = ''; progressPublicBody.value = ''; ElMessage.success('已发布进展')
+  } catch (error) { ElMessage.error(toApiError(error).message) } finally { progressSaving.value = false }
+}
+
+async function handleReply(): Promise<void> {
+  if (!detail.value) return
+  replySaving.value = true
+  try {
+    detail.value = await finalReply(detail.value.id, { body: replyBody.value, public_body: replyPublicBody.value || undefined }, newIdempotencyKey())
+    replyVisible.value = false; replyBody.value = ''; replyPublicBody.value = ''; ElMessage.success('已答复并办结')
+  } catch (error) { ElMessage.error(toApiError(error).message) } finally { replySaving.value = false }
+}
+
+async function handleTransfer(): Promise<void> {
+  if (!detail.value || !transferTargetId.value) return
+  transferSaving.value = true
+  try {
+    detail.value = await transferConsultation(detail.value.id, { target_user_id: transferTargetId.value, reason: transferReason.value }, newIdempotencyKey())
+    transferVisible.value = false; transferReason.value = ''; ElMessage.success('已转办')
+  } catch (error) { ElMessage.error(toApiError(error).message) } finally { transferSaving.value = false }
+}
+
+async function handleSupplement(): Promise<void> {
+  if (!detail.value) return
+  supplementSaving.value = true
+  try {
+    detail.value = await supplementRequest(detail.value.id, { reason: supplementReason.value }, newIdempotencyKey())
+    supplementVisible.value = false; supplementReason.value = ''; ElMessage.success('已退回补充')
+  } catch (error) { ElMessage.error(toApiError(error).message) } finally { supplementSaving.value = false }
+}
+
+async function handleWithdraw(): Promise<void> {
+  if (!detail.value) return
+  try { detail.value = await withdrawReply(detail.value.id, newIdempotencyKey()); ElMessage.success('已撤销答复') }
+  catch (error) { ElMessage.error(toApiError(error).message) }
+}
+
+async function handleContact(): Promise<void> {
+  if (!detail.value) return
+  contactSaving.value = true
+  try {
+    detail.value = await addContactRecord(detail.value.id, { method: contactMethod.value, result: contactResult.value, is_public: contactPublic.value }, newIdempotencyKey())
+    contactVisible.value = false; contactResult.value = ''; ElMessage.success('已记录')
+  } catch (error) { ElMessage.error(toApiError(error).message) } finally { contactSaving.value = false }
+}
+
+async function handleClose(): Promise<void> {
+  if (!detail.value) return
+  try { detail.value = await closeConsultation(detail.value.id, newIdempotencyKey()); ElMessage.success('已关闭') }
+  catch (error) { ElMessage.error(toApiError(error).message) }
+}
+
+async function handleReadPhone(): Promise<void> {
+  if (!detail.value) return
+  phoneLoading.value = true
+  try { const result = await readPhone(detail.value.id); phoneNum.value = result.phone }
+  catch (error) { ElMessage.error(toApiError(error).message) } finally { phoneLoading.value = false }
+}
+
+async function handleNominate(): Promise<void> {
+  if (!detail.value) return
+  faqSaving.value = true
+  try { await nominateFaq(detail.value.id, faqReason.value, newIdempotencyKey()); faqVisible.value = false; ElMessage.success('已申请標记为常见问题') }
+  catch (error) { ElMessage.error(toApiError(error).message) } finally { faqSaving.value = false }
+}
+</script>
+
+<template>
+  <div class="page-card" style="max-width: 860px; margin: 0 auto" v-loading="loading">
+    <template v-if="detail">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px">
+        <h2>咨询 #{{ detail.id }}｜{{ detail.topic_name }}</h2>
+        <el-tag>{{ STATUS_LABELS[detail.status] ?? detail.status }}</el-tag>
+      </div>
+
+      <el-alert v-if="actionError" :title="actionError" type="error" :closable="false" style="margin-bottom: 12px" />
+
+      <el-descriptions :column="2" border style="margin-bottom: 16px">
+        <el-descriptions-item label="类型">{{ { consultation: '事务咨询', suggestion: '意见建议', complaint: '投诉举报', repair: '报修建议' }[detail.type] ?? detail.type }}</el-descriptions-item>
+        <el-descriptions-item label="学生">
+          <template v-if="detail.student">{{ detail.student.display_name ?? '匿名' }}｜{{ detail.student.student_no ?? '-' }}</template>
+          <template v-else>匿名</template>
+        </el-descriptions-item>
+        <el-descriptions-item label="身份类别">{{ detail.student?.identity_category ?? '-' }}</el-descriptions-item>
+        <el-descriptions-item label="学院">{{ detail.student?.unit_name ?? '-' }}</el-descriptions-item>
+        <el-descriptions-item label="公开范围">{{ detail.visibility === 'public' ? '公开' : '受限' }}</el-descriptions-item>
+        <el-descriptions-item label="阶段截止">{{ detail.stage_due_at ?? '-' }}</el-descriptions-item>
+        <el-descriptions-item label="提交时间">{{ detail.created_at }}</el-descriptions-item>
+      </el-descriptions>
+
+      <el-card shadow="never" style="margin-bottom: 16px">
+        <template #header>正文</template>
+        <div style="white-space: pre-wrap">{{ detail.content }}</div>
+        <div v-if="detail.images.length" style="display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap">
+          <el-image v-for="img in detail.images" :key="img.image_id" :src="img.url ?? undefined"
+            style="width: 100px; height: 100px; object-fit: cover; border-radius: 4px" fit="cover" />
+        </div>
+        <div class="muted" style="margin-top: 8px">
+          {{ detail.identity_visible_to_unit ? '学生已授权查看身份' : '学生匿名提交' }}｜{{ detail.phone_included ? '已授权电话联系' : '未授权电话' }}
+        </div>
+      </el-card>
+
+      <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px">
+        <el-button v-if="canClaim" type="primary" @click="handleClaim">认领</el-button>
+        <template v-if="canAct">
+          <el-button @click="progressVisible = true">发布进展</el-button>
+          <el-button type="success" @click="replyVisible = true">最终答复</el-button>
+          <el-button @click="transferVisible = true">转办</el-button>
+          <el-button @click="supplementVisible = true">退回补充</el-button>
+          <el-button @click="contactVisible = true">记录联系</el-button>
+          <el-button v-if="detail.phone_included" :loading="phoneLoading" @click="handleReadPhone">读取电话</el-button>
+          <el-button @click="handleClose">关闭</el-button>
+        </template>
+        <template v-if="detail.final_reply">
+          <el-button @click="handleWithdraw">撤销答复</el-button>
+        </template>
+        <el-button v-if="detail.status === 'closed' && detail.visibility === 'public'" @click="faqVisible = true">標记常见问题</el-button>
+        <div v-if="phoneNum" class="muted">电话：{{ phoneNum }}</div>
+      </div>
+
+      <el-card v-if="progressVisible" shadow="never" style="margin-bottom: 16px">
+        <template #header>发布阶段进展</template>
+        <el-form label-position="top">
+          <el-form-item label="进展内容（2-500 字）">
+            <el-input v-model="progressBody" type="textarea" :rows="4" maxlength="500" show-word-limit />
+          </el-form-item>
+          <el-form-item label="公开版本（选填，将展示在公开厅）">
+            <el-input v-model="progressPublicBody" type="textarea" :rows="3" maxlength="500" show-word-limit />
+          </el-form-item>
+          <el-button type="primary" :loading="progressSaving" @click="handleProgress">发布</el-button>
+          <el-button @click="progressVisible = false">取消</el-button>
+        </el-form>
+      </el-card>
+
+      <el-card v-if="replyVisible" shadow="never" style="margin-bottom: 16px">
+        <template #header>最终答复</template>
+        <el-form label-position="top">
+          <el-form-item label="答复正文（2-2000 字）">
+            <el-input v-model="replyBody" type="textarea" :rows="6" maxlength="2000" show-word-limit />
+          </el-form-item>
+          <el-form-item label="公开版本（选填）">
+            <el-input v-model="replyPublicBody" type="textarea" :rows="3" maxlength="2000" show-word-limit />
+          </el-form-item>
+          <el-button type="success" :loading="replySaving" @click="handleReply">提交答复并办结</el-button>
+          <el-button @click="replyVisible = false">取消</el-button>
+        </el-form>
+      </el-card>
+
+      <el-card v-if="transferVisible" shadow="never" style="margin-bottom: 16px">
+        <template #header>转办</template>
+        <el-form label-position="top">
+          <el-form-item label="目标经办人 ID">
+            <el-input-number v-model="transferTargetId" :min="1" style="width: 200px" />
+          </el-form-item>
+          <el-form-item label="原因（4-200 字）">
+            <el-input v-model="transferReason" type="textarea" :rows="2" maxlength="200" show-word-limit />
+          </el-form-item>
+          <el-button type="primary" :loading="transferSaving" @click="handleTransfer">确认转办</el-button>
+          <el-button @click="transferVisible = false">取消</el-button>
+        </el-form>
+      </el-card>
+
+      <el-card v-if="supplementVisible" shadow="never" style="margin-bottom: 16px">
+        <template #header>退回补充</template>
+        <el-form label-position="top">
+          <el-form-item label="原因（4-200 字）">
+            <el-input v-model="supplementReason" type="textarea" :rows="2" maxlength="200" show-word-limit />
+          </el-form-item>
+          <el-button type="primary" :loading="supplementSaving" @click="handleSupplement">退回</el-button>
+          <el-button @click="supplementVisible = false">取消</el-button>
+        </el-form>
+      </el-card>
+
+      <el-card v-if="contactVisible" shadow="never" style="margin-bottom: 16px">
+        <template #header>记录联系</template>
+        <el-form label-position="top">
+          <el-form-item label="方式">
+            <el-select v-model="contactMethod" style="width: 160px">
+              <el-option v-for="(label, key) in METHODS" :key="key" :label="label" :value="key" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="结果（2-500 字）">
+            <el-input v-model="contactResult" type="textarea" :rows="3" maxlength="500" show-word-limit />
+          </el-form-item>
+          <el-checkbox v-model="contactPublic">公开联系记录</el-checkbox>
+          <el-button type="primary" :loading="contactSaving" style="margin-top: 8px" @click="handleContact">保存</el-button>
+          <el-button @click="contactVisible = false">取消</el-button>
+        </el-form>
+      </el-card>
+
+      <el-card v-if="faqVisible" shadow="never" style="margin-bottom: 16px">
+        <template #header>標记常见问题</template>
+        <el-input v-model="faqReason" type="textarea" :rows="3" maxlength="200" show-word-limit placeholder="申请原因" />
+        <el-button type="primary" :loading="faqSaving" style="margin-top: 8px" @click="handleNominate">提交申请</el-button>
+        <el-button @click="faqVisible = false">取消</el-button>
+      </el-card>
+
+      <el-card v-if="detail.final_reply" shadow="never" style="margin-bottom: 16px">
+        <template #header>正式答复</template>
+        <div style="white-space: pre-wrap">{{ detail.final_reply }}</div>
+      </el-card>
+
+      <el-card v-if="detail.events.length" shadow="never" style="margin-bottom: 16px">
+        <template #header>时间线</template>
+        <el-timeline>
+          <el-timeline-item v-for="event in detail.events" :key="event.id" :timestamp="event.created_at" placement="top">
+            <span>{{ event.body ?? event.public_body ?? event.event_type }}</span>
+            <div v-if="event.reason" class="muted">原因：{{ event.reason }}</div>
+          </el-timeline-item>
+        </el-timeline>
+      </el-card>
+
+      <el-button @click="router.back">返回</el-button>
+    </template>
+  </div>
+</template>

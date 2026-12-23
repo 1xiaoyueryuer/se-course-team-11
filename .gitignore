@@ -17,6 +17,7 @@ Thumbs.db
 *.key
 
 # Runtime, dependencies and generated data
+var/
 node_modules/
 dist/
 build/

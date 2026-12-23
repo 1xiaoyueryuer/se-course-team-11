@@ -3,6 +3,9 @@
 *.py text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
+# 容器与脚本必须在 Windows 检出后仍是 LF，否则 sh 执行报错。
+*.sh text eol=lf
+Dockerfile* text eol=lf
 *.pdf binary
 *.png binary
 *.jpg binary

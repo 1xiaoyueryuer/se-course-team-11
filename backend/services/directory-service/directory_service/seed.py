@@ -1,0 +1,114 @@
+"""目录种子：单位与学院（58 条）、咨询主题（12 条）与答复时限默认版本。
+
+用法（仓库根目录，需先迁移）::
+
+    uv run --project backend python -m directory_service.seed
+
+数据来源是本目录 ``seeds/units.csv``（课程演示用的模拟部门／学院清单）与 ``topics.csv``。
+按编码幂等：已存在的条目只报告不覆盖，管理端后续的启停用与改名不会被种子回滚。
+主题与单位的关联属于管理员维护的业务数据，种子不预置。
+"""
+
+import argparse
+import csv
+import sys
+from pathlib import Path
+
+from sqlalchemy import func, select
+
+from directory_service import models
+from directory_service.db import get_database
+
+SEEDS_DIR = Path(__file__).resolve().parent.parent / "seeds"
+UNITS_CSV = SEEDS_DIR / "units.csv"
+TOPICS_CSV = SEEDS_DIR / "topics.csv"
+UNIT_KINDS = {"department", "college"}
+
+
+def load_rows(path: Path) -> list[dict]:
+    with path.open(encoding="utf-8", newline="") as handle:
+        return [row for row in csv.DictReader(handle) if row.get("code")]
+
+
+def seed_units(session, rows: list[dict]) -> list[tuple[str, str]]:
+    results: list[tuple[str, str]] = []
+    for index, row in enumerate(rows, start=1):
+        kind = (row.get("unit_type") or "department").strip()
+        if kind not in UNIT_KINDS:
+            raise SystemExit(f"单位 {row['code']} 的类型 {kind!r} 不在 {sorted(UNIT_KINDS)} 内")
+        existing = session.scalar(
+            select(models.Unit).where(models.Unit.code == row["code"].strip().lower())
+        )
+        if existing is not None:
+            results.append((row["code"], f"已存在（{existing.name}）"))
+            continue
+        sort_order = int(row.get("sort_order") or index)
+        session.add(
+            models.Unit(
+                code=row["code"].strip().lower(),
+                name=row["name"].strip(),
+                kind=kind,
+                description=(row.get("description") or "").strip() or None,
+                sort_order=sort_order,
+                source="simulation_snapshot",
+            )
+        )
+        session.flush()
+        results.append((row["code"], f"已创建（{row['name'].strip()}）"))
+    return results
+
+
+def seed_topics(session, rows: list[dict]) -> list[tuple[str, str]]:
+    results: list[tuple[str, str]] = []
+    for index, row in enumerate(rows, start=1):
+        existing = session.scalar(
+            select(models.Topic).where(models.Topic.code == row["code"].strip().lower())
+        )
+        if existing is not None:
+            results.append((row["code"], f"已存在（{existing.name}）"))
+            continue
+        session.add(
+            models.Topic(
+                code=row["code"].strip().lower(),
+                name=row["name"].strip(),
+                description=(row.get("description") or "").strip() or None,
+                sort_order=int(row.get("sort_order") or index),
+            )
+        )
+        session.flush()
+        results.append((row["code"], f"已创建（{row['name'].strip()}）"))
+    return results
+
+
+def ensure_deadline(session) -> str:
+    count = session.scalar(select(func.count()).select_from(models.DeadlineSetting)) or 0
+    if count:
+        return f"已有 {count} 个版本，保留现有设置"
+    session.add(
+        models.DeadlineSetting(version=1, workdays=3, note="默认答复时限：3 个工作日")
+    )
+    session.flush()
+    return "已创建版本 1（3 个工作日）"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="预置目录基础数据")
+    parser.add_argument("--quiet", action="store_true", help="只打印汇总")
+    args = parser.parse_args(argv)
+
+    units = load_rows(UNITS_CSV)
+    topics = load_rows(TOPICS_CSV)
+    database = get_database()
+    with database.session_scope() as session:
+        unit_results = seed_units(session, units)
+        topic_results = seed_topics(session, topics)
+        deadline_result = ensure_deadline(session)
+    if not args.quiet:
+        for code, result in unit_results + topic_results:
+            print(f"{code}\t{result}")
+    print(f"单位：共 {len(unit_results)} 条；主题：共 {len(topic_results)} 条；时限设置：{deadline_result}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

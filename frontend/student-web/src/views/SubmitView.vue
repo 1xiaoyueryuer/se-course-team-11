@@ -1,0 +1,275 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import { ElMessage } from 'element-plus'
+import { useRouter } from 'vue-router'
+
+import { newIdempotencyKey, toApiError } from '@/api/client'
+import { createConsultation, uploadImage } from '@/api/consultation'
+import { fetchTopics, fetchUnits } from '@/api/directory'
+import { useAuthStore } from '@/stores/auth'
+import type { ConsultationType, Topic, Unit, Visibility } from '@/types/api'
+
+const router = useRouter()
+const auth = useAuthStore()
+
+const TYPE_LABELS: Record<ConsultationType, string> = {
+  consultation: '事务咨询',
+  suggestion: '意见建议',
+  complaint: '投诉举报',
+  repair: '报修建议',
+}
+
+const type = ref<ConsultationType>('consultation')
+const topicId = ref<number | null>(null)
+const unitId = ref<number | null>(null)
+const content = ref('')
+const visibility = ref<Visibility>('public')
+const identityVisibleToUnit = ref(false)
+const phoneIncluded = ref(false)
+const confirmVisibility = ref(false)
+
+const topics = ref<Topic[]>([])
+const units = ref<Unit[]>([])
+const imageIds = ref<number[]>([])
+const imageUrls = ref<string[]>([])
+const uploading = ref(false)
+const submitting = ref(false)
+const errorMessage = ref('')
+const fieldErrors = ref<Record<string, string>>({})
+
+const contentLength = computed(() => content.value.length)
+const hasPhone = computed(() => auth.user?.has_phone === true)
+
+onMounted(async () => {
+  try {
+    const [topicPage, unitPage] = await Promise.all([
+      fetchTopics(),
+      fetchUnits(),
+    ])
+    topics.value = topicPage.items.filter((item) => item.is_active)
+    units.value = unitPage.items.filter((item) => item.is_active)
+  } catch (error) {
+    errorMessage.value = toApiError(error).message
+  }
+})
+
+async function handleUpload(file: File): Promise<void> {
+  uploading.value = true
+  errorMessage.value = ''
+  try {
+    if (!['image/jpeg', 'image/png'].includes(file.type)) {
+      ElMessage.error('仅支持 JPG／PNG 图片')
+      return
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      ElMessage.error('图片不能超过 2MB')
+      return
+    }
+    if (imageIds.value.length >= 3) {
+      ElMessage.error('最多上传 3 张图片')
+      return
+    }
+    const result = await uploadImage(file)
+    imageIds.value.push(result.image_id)
+    if (result.url) {
+      imageUrls.value.push(result.url)
+    }
+  } catch (error) {
+    ElMessage.error(toApiError(error).message)
+  } finally {
+    uploading.value = false
+  }
+}
+
+function removeImage(index: number): void {
+  imageIds.value.splice(index, 1)
+  imageUrls.value.splice(index, 1)
+}
+
+function handleUploadChange(uploadFile: { raw?: File }): void {
+  if (uploadFile.raw) {
+    void handleUpload(uploadFile.raw)
+  }
+}
+
+async function submit(): Promise<void> {
+  errorMessage.value = ''
+  fieldErrors.value = {}
+  if (!topicId.value) {
+    ElMessage.error('请选择主题')
+    return
+  }
+  if (!unitId.value) {
+    ElMessage.error('请选择受理单位')
+    return
+  }
+  if (!confirmVisibility.value) {
+    errorMessage.value = '请先勾选「确认公开范围」，确认后才会提交'
+    return
+  }
+  submitting.value = true
+  const idempotencyKey = newIdempotencyKey()
+  try {
+    const created = await createConsultation(
+      {
+        type: type.value,
+        topic_id: topicId.value,
+        unit_id: unitId.value,
+        content: content.value,
+        image_ids: imageIds.value,
+        visibility: visibility.value,
+        identity_visible_to_unit: identityVisibleToUnit.value,
+        phone_included: phoneIncluded.value,
+        confirm_visibility: true,
+      },
+      idempotencyKey,
+    )
+    ElMessage.success('咨询已提交')
+    await router.replace({ name: 'mine-detail', params: { id: created.id } })
+  } catch (error) {
+    const apiError = toApiError(error)
+    errorMessage.value = apiError.message
+    fieldErrors.value = apiError.fieldErrors
+  } finally {
+    submitting.value = false
+  }
+}
+</script>
+
+<template>
+  <div class="page-card" style="max-width: 760px; margin: 0 auto">
+    <h2>发起咨询</h2>
+    <el-form label-position="top">
+      <el-form-item label="类型">
+        <el-radio-group v-model="type">
+          <el-radio-button v-for="(label, key) in TYPE_LABELS" :key="key" :value="key">
+            {{ label }}
+          </el-radio-button>
+        </el-radio-group>
+      </el-form-item>
+
+      <el-form-item label="主题" :error="fieldErrors.topic_id">
+        <el-select
+          v-model="topicId"
+          filterable
+          placeholder="选择主题"
+          style="width: 100%"
+        >
+          <el-option
+            v-for="topic in topics"
+            :key="topic.id"
+            :label="`${topic.code}｜${topic.name}`"
+            :value="topic.id"
+          />
+        </el-select>
+      </el-form-item>
+
+      <el-form-item label="受理单位" :error="fieldErrors.unit_id">
+        <el-select
+          v-model="unitId"
+          filterable
+          placeholder="选择受理单位"
+          style="width: 100%"
+        >
+          <el-option v-for="unit in units" :key="unit.id" :label="unit.name" :value="unit.id" />
+        </el-select>
+      </el-form-item>
+
+      <el-form-item label="正文（10—1000 字）" :error="fieldErrors.content">
+        <el-input
+          v-model="content"
+          type="textarea"
+          :rows="6"
+          maxlength="1000"
+          show-word-limit
+          placeholder="请说明问题、期望的答复与补充信息"
+        />
+        <div class="muted">已输入 {{ contentLength }} 字</div>
+      </el-form-item>
+
+      <el-form-item label="图片（最多 3 张，JPG／PNG，≤2MB）" :error="fieldErrors.image_ids">
+        <div class="image-row">
+          <div v-for="(url, index) in imageUrls" :key="index" class="image-item">
+            <img v-if="url" :src="url" alt="附件" class="thumb" />
+            <el-button link type="danger" @click="removeImage(index)">移除</el-button>
+          </div>
+          <el-upload
+            :auto-upload="false"
+            :show-file-list="false"
+            accept="image/jpeg,image/png"
+            :on-change="handleUploadChange"
+          >
+            <el-button :loading="uploading" :disabled="imageIds.length >= 3">
+              上传图片
+            </el-button>
+          </el-upload>
+        </div>
+      </el-form-item>
+
+      <el-form-item label="公开范围">
+        <el-radio-group v-model="visibility">
+          <el-radio value="public">公开</el-radio>
+          <el-radio value="restricted">仅限受理单位</el-radio>
+        </el-radio-group>
+        <div class="muted">公开咨询办结后将进入公开大厅；公开版本会隐去姓名、学号与电话。</div>
+      </el-form-item>
+
+      <el-form-item>
+        <el-checkbox v-model="identityVisibleToUnit">
+          向受理单位展示我的真实身份（姓名、学号、学院）
+        </el-checkbox>
+      </el-form-item>
+
+      <el-form-item v-if="hasPhone">
+        <el-checkbox v-model="phoneIncluded">允许受理单位查看并联系我的预留电话</el-checkbox>
+      </el-form-item>
+      <el-alert
+        v-else
+        title="当前账号未绑定预留电话，提交后受理单位无法电话联系你。"
+        type="info"
+        :closable="false"
+        style="margin-bottom: 16px"
+      />
+
+      <el-form-item :error="fieldErrors.confirm_visibility">
+        <el-checkbox v-model="confirmVisibility">
+          我已确认公开范围：公开咨询办结后可能进入公开大厅，内容经过脱敏。
+        </el-checkbox>
+      </el-form-item>
+
+      <el-alert
+        v-if="errorMessage"
+        :title="errorMessage"
+        type="error"
+        :closable="false"
+        style="margin-bottom: 16px"
+      />
+
+      <el-button type="primary" :loading="submitting" @click="submit">提交</el-button>
+    </el-form>
+  </div>
+</template>
+
+<style scoped>
+.image-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+
+.image-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.thumb {
+  width: 96px;
+  height: 96px;
+  object-fit: cover;
+  border-radius: 4px;
+  border: 1px solid #e4e7ed;
+}
+</style>

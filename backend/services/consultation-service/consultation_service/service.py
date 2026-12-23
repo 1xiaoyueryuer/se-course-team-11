@@ -1,0 +1,1823 @@
+"""咨询状态机、公开版本与可见性规则的唯一实现。
+
+设计要点：
+
+- 只有本模块可以改咨询的 ``status``／``claimed_by``／``final_reply``（F04 的状态机）；
+- 正文（``content``）与公开版本（``public_content``）分离，打码审批只替换公开版本；
+- 每个写动作在同一事务里写 ``timeline_events`` 与 ``outbox_events``，事件载荷不含电话；
+- 响应视图在本模块按白名单构造，不把 ORM 对象直接返回，避免电话／学号泄漏；
+- 阶段期限由 directory 的工作日历与时限版本计算，取不到时返回 503 而不是静默留空。
+"""
+
+from datetime import date, datetime, timedelta, timezone
+from typing import Any
+
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session
+
+from consultation_service import models
+from consultation_service.config import get_settings
+from se_course_common.errors import AppError, ErrorCode
+from se_course_common.internal import InternalClient
+from se_course_common.pagination import PageParams, build_page
+from se_course_common.request_context import get_request_id
+from se_course_common.security import CurrentUser
+
+PENDING = "pending"
+PROCESSING = "processing"
+SUPERVISING = "supervising"
+CLOSED = "closed"
+CANCELLED = "cancelled"
+
+# 学生可见的事件在无法给出 public_body 时用固定文案，避免把内部说明带出去。
+STUDENT_EVENT_TEXT = {
+    "created": "咨询已提交",
+    "claimed": "咨询已被受理",
+    "assigned": "咨询已分派给办理单位",
+    "reassigned": "咨询已改派",
+    "transferred": "经办人已变更",
+    "supplement_request": "办理单位请求补充材料",
+    "final_reply": "已给出最终答复",
+    "reply_withdrawn": "最终答复已撤回，重新办理中",
+    "closed": "咨询已办结",
+    "resolved_confirmed": "已确认问题解决",
+    "cancelled": "咨询已取消",
+    "voided": "咨询已作废",
+    "evaluation": "已提交评价",
+    "evaluation_follow_up": "已提交追评",
+    "rectification": "已提交整改说明",
+}
+EVALUATION_KIND_INITIAL = "initial"
+EVALUATION_KIND_FOLLOW_UP = "follow_up"
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(value: datetime | None) -> str | None:
+    return value.isoformat() if value else None
+
+
+def _set_public_content(consultation: models.Consultation, content: str) -> None:
+    """正文变化时同步公开版本；已打码的咨询保留打码后的公开版本。"""
+
+    consultation.content = content
+    if consultation.redacted_at is None:
+        consultation.public_content = content
+
+
+def _bump(consultation: models.Consultation) -> None:
+    consultation.row_version = consultation.row_version + 1
+    consultation.updated_at = _now()
+
+
+def _check_expected(consultation: models.Consultation, expected: int | None) -> None:
+    if expected is not None and expected != consultation.row_version:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            f"内容已被其他操作更新（当前版本 {consultation.row_version}），请刷新后重试",
+        )
+
+
+def _event(
+    session: Session,
+    *,
+    consultation: models.Consultation,
+    event_type: str,
+    actor: CurrentUser | None,
+    body: str | None = None,
+    public_body: str | None = None,
+    reason: str | None = None,
+    visibility: str = "internal",
+    payload: dict[str, Any] | None = None,
+) -> models.TimelineEvent:
+    event = models.TimelineEvent(
+        consultation_id=consultation.id,
+        event_type=event_type,
+        actor_id=actor.id if actor else None,
+        actor_role=actor.role if actor else None,
+        actor_unit_id=actor.unit_id if actor else None,
+        body=body,
+        public_body=public_body,
+        reason=reason,
+        visibility=visibility,
+        payload=payload or {},
+        request_id=get_request_id(),
+    )
+    session.add(event)
+    return event
+
+
+def _outbox(
+    session: Session,
+    *,
+    event_type: str,
+    consultation: models.Consultation,
+    payload: dict[str, Any] | None = None,
+) -> None:
+    session.add(
+        models.OutboxEvent(
+            event_type=event_type,
+            aggregate_id=consultation.id,
+            payload={
+                "consultation_id": consultation.id,
+                "type": consultation.type,
+                "topic_id": consultation.topic_id,
+                "unit_id": consultation.unit_id,
+                "status": consultation.status,
+                "visibility": consultation.visibility,
+                "row_version": consultation.row_version,
+                **(payload or {}),
+            },
+        )
+    )
+
+
+def _is_public(consultation: models.Consultation) -> bool:
+    return consultation.status == CLOSED and consultation.visibility == "public"
+
+
+def _consultation_or_404(
+    session: Session, consultation_id: int, *, for_update: bool = False
+) -> models.Consultation:
+    query = select(models.Consultation).where(models.Consultation.id == consultation_id)
+    if for_update:
+        query = query.with_for_update()
+    consultation = session.scalars(query).one_or_none()
+    if consultation is None:
+        raise AppError(ErrorCode.NOT_FOUND, "咨询不存在")
+    return consultation
+
+
+def _load_for_actor(
+    session: Session, consultation_id: int, actor: CurrentUser, *, for_update: bool = False
+) -> models.Consultation:
+    """按对象归属加载：无权查看时按“不存在”处理，不泄露存在性。"""
+
+    consultation = _consultation_or_404(session, consultation_id, for_update=for_update)
+    if actor.role == "admin":
+        return consultation
+    if actor.role == "student":
+        if consultation.student_id != actor.id:
+            raise AppError(ErrorCode.NOT_FOUND, "咨询不存在")
+        return consultation
+    if actor.role == "staff" and actor.unit_id == consultation.unit_id:
+        return consultation
+    raise AppError(ErrorCode.NOT_FOUND, "咨询不存在")
+
+
+def _require_handler(consultation: models.Consultation, actor: CurrentUser) -> None:
+    if actor.role == "admin":
+        return
+    if consultation.claimed_by != actor.id:
+        raise AppError(ErrorCode.FORBIDDEN, "只有当前经办人可以执行该操作")
+
+
+def _require_open_for_handling(consultation: models.Consultation) -> None:
+    if consultation.status not in (PROCESSING, SUPERVISING):
+        raise AppError(ErrorCode.CONFLICT, "当前状态不允许该办理操作")
+
+
+# ---------------------------------------------------------------- 目录与身份
+
+
+def _topic_or_404(directory: InternalClient, topic_id: int) -> dict:
+    data = directory.request("GET", f"/internal/topics/{topic_id}", expected_status=(200, 404))
+    # 投影的合法响应含 ``code``（主题编码），不能用 ``code`` 判断是否为错误信封。
+    if not isinstance(data, dict) or "topic_id" not in data or not data.get("is_active"):
+        raise AppError(ErrorCode.NOT_FOUND, "主题不存在或已停用")
+    return data
+
+
+def _unit_or_404(directory: InternalClient, unit_id: int) -> dict:
+    data = directory.request("GET", f"/internal/units/{unit_id}", expected_status=(200, 404))
+    if not isinstance(data, dict) or "unit_id" not in data or not data.get("is_active"):
+        raise AppError(ErrorCode.NOT_FOUND, "单位不存在或已停用")
+    return data
+
+
+def _student_identity(identity: InternalClient, student_id: int) -> dict | None:
+    data = identity.request(
+        "GET", f"/internal/users/{student_id}/projection", expected_status=(200, 404)
+    )
+    if not isinstance(data, dict) or "user_id" not in data:
+        return None
+    return data
+
+
+def _student_phone(identity: InternalClient, student_id: int) -> str | None:
+    data = identity.request("GET", f"/internal/users/{student_id}/phone", expected_status=(200, 404))
+    if not isinstance(data, dict) or "user_id" not in data:
+        return None
+    return data.get("phone")
+
+
+def compute_stage_due(directory: InternalClient, *, start: date) -> date:
+    """按目录的工作日历与当前时限版本算阶段到期日（自开始日的下一个工作日起算）。"""
+
+    settings = directory.get_json("/internal/deadline-settings")
+    try:
+        workdays = int(settings["current"]["workdays"])
+    except (KeyError, TypeError, ValueError) as error:  # pragma: no cover - 依赖契约被破坏
+        raise AppError(ErrorCode.SERVICE_UNAVAILABLE, "答复时限设置不可用") from error
+    window = directory.get_json(
+        "/internal/calendar",
+        params={
+            "start": start.isoformat(),
+            "end": (start + timedelta(days=90)).isoformat(),
+        },
+    )
+    remaining = workdays
+    for day in window.get("days", []):
+        day_date = date.fromisoformat(day["date"])
+        if day_date <= start:
+            continue
+        if day["is_workday"]:
+            remaining -= 1
+            if remaining <= 0:
+                return day_date
+    raise AppError(ErrorCode.SERVICE_UNAVAILABLE, "工作日历不足以计算答复期限")
+
+
+# ---------------------------------------------------------------- 附件
+
+
+def store_upload(
+    *,
+    session: Session,
+    uploader_id: int,
+    filename: str | None,
+    content_type: str,
+    content: bytes,
+) -> models.Attachment:
+    from consultation_service import storage
+
+    if content_type not in storage.ALLOWED_MIME:
+        raise AppError(ErrorCode.UNSUPPORTED_MEDIA_TYPE, "只支持 jpg 与 png 图片")
+    settings = get_settings()
+    if len(content) > settings.max_image_bytes:
+        raise AppError(
+            ErrorCode.PAYLOAD_TOO_LARGE,
+            f"单张图片不能超过 {settings.max_image_bytes // 1024 // 1024} MB",
+        )
+    key = storage.new_key(content_type)
+    storage.save_image(key, content)
+    attachment = models.Attachment(
+        uploader_id=uploader_id,
+        original_name=(filename or "")[:255] or None,
+        storage_key=key,
+        mime=content_type,
+        size_bytes=len(content),
+    )
+    session.add(attachment)
+    session.flush()
+    return attachment
+
+
+def _attach_images(
+    session: Session,
+    *,
+    consultation: models.Consultation,
+    uploader_id: int,
+    image_ids: list[int],
+) -> list[models.Attachment]:
+    settings = get_settings()
+    unique_ids = list(dict.fromkeys(image_ids))
+    if len(unique_ids) > settings.max_images_per_consultation:
+        raise AppError(
+            ErrorCode.VALIDATION_FAILED,
+            f"最多上传 {settings.max_images_per_consultation} 张图片",
+            field_errors={"image_ids": "图片数量超出上限"},
+        )
+    if not unique_ids:
+        return []
+    rows = list(
+        session.scalars(
+            select(models.Attachment)
+            .where(models.Attachment.id.in_(unique_ids))
+            .order_by(models.Attachment.id)
+        )
+    )
+    if len(rows) != len(unique_ids):
+        raise AppError(
+            ErrorCode.VALIDATION_FAILED, "图片不存在", field_errors={"image_ids": "图片不存在"}
+        )
+    for row in rows:
+        if row.uploader_id != uploader_id:
+            raise AppError(ErrorCode.FORBIDDEN, "只能使用自己上传的图片")
+        if row.consultation_id is not None and row.consultation_id != consultation.id:
+            raise AppError(
+                ErrorCode.VALIDATION_FAILED,
+                "图片已被其他咨询使用",
+                field_errors={"image_ids": "图片已被其他咨询使用"},
+            )
+    already = {row.id for row in _attachments(session, consultation.id)}
+    total = len(already | set(unique_ids))
+    if total > settings.max_images_per_consultation:
+        raise AppError(
+            ErrorCode.VALIDATION_FAILED,
+            f"最多上传 {settings.max_images_per_consultation} 张图片",
+            field_errors={"image_ids": "图片数量超出上限"},
+        )
+    for index, row in enumerate(rows):
+        row.consultation_id = consultation.id
+        row.sort_order = index
+    session.flush()
+    return rows
+
+
+def _replace_images(
+    session: Session,
+    *,
+    consultation: models.Consultation,
+    uploader_id: int,
+    image_ids: list[int],
+) -> None:
+    keep = set(image_ids)
+    for row in _attachments(session, consultation.id):
+        if row.id not in keep:
+            row.consultation_id = None
+    _attach_images(
+        session,
+        consultation=consultation,
+        uploader_id=uploader_id,
+        image_ids=image_ids,
+    )
+
+
+def _attachments(session: Session, consultation_id: int) -> list[models.Attachment]:
+    return list(
+        session.scalars(
+            select(models.Attachment)
+            .where(models.Attachment.consultation_id == consultation_id)
+            .order_by(models.Attachment.sort_order, models.Attachment.id)
+        )
+    )
+
+
+def _image_view(rows: list[models.Attachment]) -> list[dict[str, Any]]:
+    return [
+        {
+            "image_id": row.id,
+            "mime": row.mime,
+            "size_bytes": row.size_bytes,
+            "url": f"/api/v1/images/{row.storage_key}",
+        }
+        for row in rows
+    ]
+
+
+def image_for_reader(
+    session: Session, *, key: str, actor: CurrentUser
+) -> tuple[models.Attachment, models.Consultation | None]:
+    """读取授权：公开咨询的图片（公开版本）对所有登录用户可见；未提交的原图仅上传者与管理员可见。"""
+
+    from consultation_service import storage
+
+    if not storage.is_valid_key(key):
+        raise AppError(ErrorCode.NOT_FOUND, "图片不存在")
+    attachment = session.scalars(
+        select(models.Attachment).where(models.Attachment.storage_key == key)
+    ).one_or_none()
+    if attachment is None:
+        raise AppError(ErrorCode.NOT_FOUND, "图片不存在")
+    if attachment.consultation_id is None:
+        if attachment.uploader_id != actor.id and actor.role != "admin":
+            raise AppError(ErrorCode.NOT_FOUND, "图片不存在")
+        return attachment, None
+    consultation = _consultation_or_404(session, attachment.consultation_id)
+    if _is_public(consultation):
+        return attachment, consultation
+    return attachment, _load_for_actor(session, consultation.id, actor)
+
+
+# ---------------------------------------------------------------- 视图
+
+
+def student_status(consultation: models.Consultation) -> str:
+    """学生端把“督办中”显示为处理中（需求：学生只看到处理中）。"""
+
+    return PROCESSING if consultation.status == SUPERVISING else consultation.status
+
+
+def _summary(consultation: models.Consultation, *, include_claimed: bool) -> dict[str, Any]:
+    data = {
+        "id": consultation.id,
+        "type": consultation.type,
+        "topic_id": consultation.topic_id,
+        "topic_name": consultation.topic_name,
+        "unit_id": consultation.unit_id,
+        "unit_name": consultation.unit_name,
+        "status": consultation.status,
+        "student_status": student_status(consultation),
+        "visibility": consultation.visibility,
+        "claimed": consultation.claimed_by is not None,
+        "row_version": consultation.row_version,
+        "created_at": _iso(consultation.created_at),
+        "updated_at": _iso(consultation.updated_at),
+        "closed_at": _iso(consultation.closed_at),
+        "summary": consultation.content[:80],
+    }
+    if include_claimed:
+        data["claimed_by"] = consultation.claimed_by
+    return data
+
+
+def _events(
+    session: Session, consultation_id: int, *, include_internal: bool
+) -> list[dict[str, Any]]:
+    rows = session.scalars(
+        select(models.TimelineEvent)
+        .where(models.TimelineEvent.consultation_id == consultation_id)
+        .order_by(models.TimelineEvent.id)
+    )
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        if include_internal:
+            items.append(
+                {
+                    "id": row.id,
+                    "event_type": row.event_type,
+                    "actor_id": row.actor_id,
+                    "actor_role": row.actor_role,
+                    "actor_unit_id": row.actor_unit_id,
+                    "body": row.body,
+                    "public_body": row.public_body,
+                    "reason": row.reason,
+                    "visibility": row.visibility,
+                    "payload": row.payload,
+                    "created_at": _iso(row.created_at),
+                }
+            )
+            continue
+        text = row.public_body or STUDENT_EVENT_TEXT.get(row.event_type)
+        if not text:
+            continue
+        items.append(
+            {
+                "id": row.id,
+                "event_type": row.event_type,
+                "actor_role": row.actor_role,
+                "text": text,
+                "created_at": _iso(row.created_at),
+            }
+        )
+    return items
+
+
+def _evaluations(session: Session, consultation_id: int, *, public_only: bool) -> list[dict]:
+    query = select(models.Evaluation).where(models.Evaluation.consultation_id == consultation_id)
+    if public_only:
+        query = query.where(models.Evaluation.is_public.is_(True))
+    rows = session.scalars(query.order_by(models.Evaluation.id))
+    return [
+        {
+            "id": row.id,
+            "kind": row.kind,
+            "rating": row.rating,
+            "comment": row.comment,
+            "is_public": row.is_public,
+            "created_at": _iso(row.created_at),
+        }
+        for row in rows
+    ]
+
+
+def _rectifications(session: Session, consultation_id: int) -> list[dict]:
+    rows = session.scalars(
+        select(models.Rectification)
+        .where(models.Rectification.consultation_id == consultation_id)
+        .order_by(models.Rectification.round)
+    )
+    return [
+        {
+            "id": row.id,
+            "round": row.round,
+            "initiator": row.initiator,
+            "description": row.description,
+            "resolution": row.resolution,
+            "created_at": _iso(row.created_at),
+            "resolved_at": _iso(row.resolved_at),
+        }
+        for row in rows
+    ]
+
+
+def _contacts(session: Session, consultation_id: int, *, public_only: bool) -> list[dict]:
+    query = select(models.ContactRecord).where(
+        models.ContactRecord.consultation_id == consultation_id
+    )
+    if public_only:
+        query = query.where(models.ContactRecord.is_public.is_(True))
+    rows = session.scalars(query.order_by(models.ContactRecord.id))
+    return [
+        {
+            "id": row.id,
+            "method": row.method,
+            "result": row.result,
+            "is_public": row.is_public,
+            "created_at": _iso(row.created_at),
+        }
+        for row in rows
+    ]
+
+
+def detail_view(
+    session: Session,
+    consultation: models.Consultation,
+    *,
+    viewer: str,
+    actor: CurrentUser,
+    identity: InternalClient,
+) -> dict[str, Any]:
+    """详情视图：viewer 为 owner／staff／admin，字段按角色白名单给出。"""
+
+    include_internal = viewer in ("staff", "admin")
+    data = _summary(consultation, include_claimed=include_internal)
+    data.update(
+        {
+            "content": consultation.content,
+            "public_content": consultation.public_content,
+            "identity_visible_to_unit": consultation.identity_visible_to_unit,
+            "phone_included": consultation.phone_included,
+            "final_reply": consultation.final_reply,
+            "claimed_at": _iso(consultation.claimed_at),
+            "stage_due_at": consultation.stage_due_at.isoformat()
+            if consultation.stage_due_at
+            else None,
+            "cancelled_at": _iso(consultation.cancelled_at),
+            "events": _events(session, consultation.id, include_internal=include_internal),
+            "images": _image_view(_attachments(session, consultation.id)),
+            # 参与者（本人／目标单位／管理员）能看到全部评价，公开厅只展示公开评价。
+            "evaluations": _evaluations(session, consultation.id, public_only=False),
+            "rectifications": _rectifications(session, consultation.id),
+            "contact_records": _contacts(
+                session, consultation.id, public_only=False
+            ),
+        }
+    )
+    if viewer == "owner":
+        data["phone"] = consultation.phone_snapshot
+        data["student_id"] = consultation.student_id
+        return data
+    data["student_id"] = consultation.student_id
+    data["phone"] = None
+    if viewer == "admin":
+        data["phone"] = consultation.phone_snapshot
+    elif consultation.identity_visible_to_unit and consultation.claimed_by == actor.id:
+        data["phone"] = consultation.phone_snapshot
+    if consultation.identity_visible_to_unit:
+        projection = _student_identity(identity, consultation.student_id) or {}
+        data["student"] = {
+            "display_name": projection.get("display_name"),
+            "student_no": projection.get("student_no"),
+            "identity_category": projection.get("identity_category"),
+            "unit_name": projection.get("unit_name"),
+        }
+    else:
+        data["student"] = None
+    return data
+
+
+def public_view(
+    session: Session, consultation: models.Consultation, *, faq: bool = False
+) -> dict[str, Any]:
+    """公开厅视图：只有公开版本正文、最终答复与公开的联系／评价记录。"""
+
+    events = [
+        {
+            "id": row["id"],
+            "event_type": row["event_type"],
+            "text": row["public_body"],
+            "created_at": row["created_at"],
+        }
+        for row in _events(session, consultation.id, include_internal=True)
+        if row["visibility"] == "public" and row["public_body"]
+    ]
+    return {
+        "id": consultation.id,
+        "type": consultation.type,
+        "topic_id": consultation.topic_id,
+        "topic_name": consultation.topic_name,
+        "unit_id": consultation.unit_id,
+        "unit_name": consultation.unit_name,
+        "question": consultation.public_content,
+        "answer": consultation.final_reply,
+        "closed_at": _iso(consultation.closed_at),
+        "created_at": _iso(consultation.created_at),
+        "redacted": consultation.redacted_at is not None,
+        "faq": faq,
+        "events": events,
+        "evaluations": _evaluations(session, consultation.id, public_only=True),
+        "contact_records": _contacts(session, consultation.id, public_only=True),
+        "images": _image_view(_attachments(session, consultation.id)),
+    }
+
+
+def public_projection(session: Session, consultation_id: int) -> dict[str, Any]:
+    consultation = _consultation_or_404(session, consultation_id)
+    if not _is_public(consultation):
+        raise AppError(ErrorCode.NOT_FOUND, "公开内容不存在")
+    return {
+        "consultation_id": consultation.id,
+        "type": consultation.type,
+        "topic_id": consultation.topic_id,
+        "topic_name": consultation.topic_name,
+        "unit_id": consultation.unit_id,
+        "unit_name": consultation.unit_name,
+        "question": consultation.public_content,
+        "answer": consultation.final_reply,
+        "closed_at": _iso(consultation.closed_at),
+        "row_version": consultation.row_version,
+    }
+
+
+# ---------------------------------------------------------------- 学生动作
+
+
+def create_consultation(
+    session: Session,
+    *,
+    actor: CurrentUser,
+    payload,
+    directory: InternalClient,
+    identity: InternalClient,
+) -> dict[str, Any]:
+    topic = _topic_or_404(directory, payload.topic_id)
+    unit = _unit_or_404(directory, payload.unit_id)
+    phone = None
+    if payload.phone_included:
+        phone = _student_phone(identity, actor.id)
+        if not phone:
+            raise AppError(
+                ErrorCode.VALIDATION_FAILED,
+                "账号未预留电话，无法带入",
+                field_errors={"phone_included": "账号未预留电话"},
+            )
+    consultation = models.Consultation(
+        type=payload.type,
+        topic_id=topic["topic_id"],
+        topic_name=topic["name"],
+        unit_id=unit["unit_id"],
+        unit_name=unit["name"],
+        student_id=actor.id,
+        content=payload.content,
+        public_content=payload.content,
+        visibility=payload.visibility,
+        identity_visible_to_unit=payload.identity_visible_to_unit,
+        phone_included=payload.phone_included,
+        phone_snapshot=phone,
+        status=PENDING,
+        row_version=1,
+    )
+    session.add(consultation)
+    session.flush()
+    _attach_images(
+        session,
+        consultation=consultation,
+        uploader_id=actor.id,
+        image_ids=payload.image_ids,
+    )
+    _event(
+        session,
+        consultation=consultation,
+        event_type="created",
+        actor=actor,
+        body=payload.content,
+        public_body=payload.content,
+        payload={
+            "visibility": payload.visibility,
+            "identity_visible_to_unit": payload.identity_visible_to_unit,
+            "phone_included": payload.phone_included,
+        },
+    )
+    _outbox(session, event_type="consultation.created.v1", consultation=consultation)
+    session.flush()
+    return {"consultation_id": consultation.id, "status": consultation.status, "row_version": 1}
+
+
+def update_consultation(
+    session: Session,
+    *,
+    actor: CurrentUser,
+    consultation_id: int,
+    payload,
+    identity: InternalClient,
+) -> dict[str, Any]:
+    consultation = _load_for_actor(session, consultation_id, actor, for_update=True)
+    if actor.role != "student":
+        raise AppError(ErrorCode.FORBIDDEN_ROLE, "只有提问学生可以修改原文")
+    if consultation.status != PENDING or consultation.claimed_by is not None:
+        raise AppError(ErrorCode.CONFLICT, "已被受理或已结束的咨询不能修改原文")
+    _check_expected(consultation, payload.expected_version)
+    if payload.phone_included is not None:
+        if payload.phone_included and not consultation.phone_snapshot:
+            phone = _student_phone(identity, actor.id)
+            if not phone:
+                raise AppError(
+                    ErrorCode.VALIDATION_FAILED,
+                    "账号未预留电话，无法带入",
+                    field_errors={"phone_included": "账号未预留电话"},
+                )
+            consultation.phone_snapshot = phone
+        elif not payload.phone_included:
+            consultation.phone_snapshot = None
+        consultation.phone_included = payload.phone_included
+    if payload.content is not None:
+        _set_public_content(consultation, payload.content)
+    if payload.visibility is not None:
+        consultation.visibility = payload.visibility
+    if payload.identity_visible_to_unit is not None:
+        consultation.identity_visible_to_unit = payload.identity_visible_to_unit
+    if payload.image_ids is not None:
+        _replace_images(
+            session,
+            consultation=consultation,
+            uploader_id=actor.id,
+            image_ids=payload.image_ids,
+        )
+    _bump(consultation)
+    _event(
+        session,
+        consultation=consultation,
+        event_type="edited",
+        actor=actor,
+        body=payload.content,
+        reason=payload.reason,
+        payload={"visibility": consultation.visibility},
+    )
+    session.flush()
+    return detail_view(session, consultation, viewer="owner", actor=actor, identity=identity)
+
+
+def cancel_consultation(
+    session: Session, *, actor: CurrentUser, consultation_id: int, payload
+) -> dict[str, Any]:
+    consultation = _load_for_actor(session, consultation_id, actor, for_update=True)
+    if actor.role != "student" or consultation.student_id != actor.id:
+        raise AppError(ErrorCode.FORBIDDEN_ROLE, "只有提问学生可以取消咨询")
+    if consultation.status != PENDING or consultation.claimed_by is not None:
+        raise AppError(ErrorCode.CONFLICT, "已被受理或已结束的咨询不能取消")
+    _check_expected(consultation, payload.expected_version)
+    consultation.status = CANCELLED
+    consultation.cancelled_at = _now()
+    _bump(consultation)
+    _event(
+        session,
+        consultation=consultation,
+        event_type="cancelled",
+        actor=actor,
+        reason=payload.reason,
+        public_body="学生已取消该咨询",
+    )
+    _outbox(session, event_type="consultation.cancelled.v1", consultation=consultation)
+    session.flush()
+    return {"consultation_id": consultation.id, "status": consultation.status}
+
+
+def add_message(
+    session: Session, *, actor: CurrentUser, consultation_id: int, payload, identity: InternalClient
+) -> dict[str, Any]:
+    consultation = _load_for_actor(session, consultation_id, actor, for_update=True)
+    if actor.role != "student" or consultation.student_id != actor.id:
+        raise AppError(ErrorCode.FORBIDDEN_ROLE, "只有提问学生可以追加内容")
+    if consultation.status not in (PENDING, PROCESSING, SUPERVISING):
+        raise AppError(ErrorCode.CONFLICT, "咨询已结束，不能追加内容")
+    _check_expected(consultation, payload.expected_version)
+    _attach_images(
+        session,
+        consultation=consultation,
+        uploader_id=actor.id,
+        image_ids=payload.image_ids,
+    )
+    _bump(consultation)
+    _event(
+        session,
+        consultation=consultation,
+        event_type="message",
+        actor=actor,
+        body=payload.content,
+        public_body=payload.content,
+    )
+    session.flush()
+    return detail_view(session, consultation, viewer="owner", actor=actor, identity=identity)
+
+
+def list_my_consultations(
+    session: Session,
+    *,
+    actor: CurrentUser,
+    params: PageParams,
+    status: str | None = None,
+) -> dict[str, Any]:
+    query = select(models.Consultation).where(models.Consultation.student_id == actor.id)
+    if status:
+        _validate_status(status)
+        query = query.where(models.Consultation.status == status)
+    total = session.scalar(select(func.count()).select_from(query.subquery())) or 0
+    rows = session.scalars(
+        query.order_by(models.Consultation.updated_at.desc(), models.Consultation.id.desc())
+        .offset(params.offset)
+        .limit(params.limit)
+    )
+    return build_page([_summary(row, include_claimed=False) for row in rows], params, total)
+
+
+def my_detail(
+    session: Session, *, actor: CurrentUser, consultation_id: int, identity: InternalClient
+) -> dict[str, Any]:
+    consultation = _load_for_actor(session, consultation_id, actor)
+    if actor.role != "student" or consultation.student_id != actor.id:
+        raise AppError(ErrorCode.NOT_FOUND, "咨询不存在")
+    return detail_view(session, consultation, viewer="owner", actor=actor, identity=identity)
+
+
+# ---------------------------------------------------------------- 公开大厅
+
+
+def _validate_status(status: str) -> None:
+    if status not in models.STATUSES:
+        raise AppError(
+            ErrorCode.VALIDATION_FAILED,
+            "状态取值不合法",
+            field_errors={"status": "取值不合法"},
+        )
+
+
+def _escape_like(keyword: str) -> str:
+    return keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _public_query():
+    return select(models.Consultation).where(
+        models.Consultation.status == CLOSED,
+        models.Consultation.visibility == "public",
+    )
+
+
+def list_public(
+    session: Session,
+    *,
+    params: PageParams,
+    keyword: str | None = None,
+    type: str | None = None,
+    topic_id: int | None = None,
+    unit_id: int | None = None,
+    tab: str = "all",
+) -> dict[str, Any]:
+    if tab not in ("all", "faq"):
+        raise AppError(
+            ErrorCode.VALIDATION_FAILED, "tab 取值不合法", field_errors={"tab": "取值不合法"}
+        )
+    if type is not None and type not in models.CONSULTATION_TYPES:
+        raise AppError(
+            ErrorCode.VALIDATION_FAILED, "类型取值不合法", field_errors={"type": "取值不合法"}
+        )
+    query = _public_query()
+    if keyword:
+        pattern = f"%{_escape_like(keyword)}%"
+        query = query.where(
+            or_(
+                models.Consultation.public_content.ilike(pattern, escape="\\"),
+                models.Consultation.final_reply.ilike(pattern, escape="\\"),
+            )
+        )
+    if type:
+        query = query.where(models.Consultation.type == type)
+    if topic_id:
+        query = query.where(models.Consultation.topic_id == topic_id)
+    if unit_id:
+        query = query.where(models.Consultation.unit_id == unit_id)
+    if tab == "faq":
+        query = query.where(
+            models.Consultation.id.in_(
+                select(models.FaqNomination.consultation_id).where(
+                    models.FaqNomination.status == "approved"
+                )
+            )
+        )
+    total = session.scalar(select(func.count()).select_from(query.subquery())) or 0
+    rows = list(
+        session.scalars(
+            query.order_by(models.Consultation.closed_at.desc(), models.Consultation.id.desc())
+            .offset(params.offset)
+            .limit(params.limit)
+        )
+    )
+    faq_ids: set[int] = set()
+    if rows:
+        faq_ids = set(
+            session.scalars(
+                select(models.FaqNomination.consultation_id).where(
+                    models.FaqNomination.status == "approved",
+                    models.FaqNomination.consultation_id.in_([row.id for row in rows]),
+                )
+            )
+        )
+    return build_page(
+        [public_view(session, row, faq=row.id in faq_ids) for row in rows], params, total
+    )
+
+
+def public_detail(session: Session, *, consultation_id: int) -> dict[str, Any]:
+    consultation = _consultation_or_404(session, consultation_id)
+    if not _is_public(consultation):
+        raise AppError(ErrorCode.NOT_FOUND, "公开内容不存在")
+    faq = (
+        session.scalar(
+            select(func.count())
+            .select_from(models.FaqNomination)
+            .where(
+                models.FaqNomination.consultation_id == consultation.id,
+                models.FaqNomination.status == "approved",
+            )
+        )
+        or 0
+    ) > 0
+    return public_view(session, consultation, faq=faq)
+
+
+def list_faq(session: Session, *, params: PageParams) -> dict[str, Any]:
+    query = _public_query().where(
+        models.Consultation.id.in_(
+            select(models.FaqNomination.consultation_id).where(
+                models.FaqNomination.status == "approved"
+            )
+        )
+    )
+    total = session.scalar(select(func.count()).select_from(query.subquery())) or 0
+    rows = session.scalars(
+        query.order_by(models.Consultation.closed_at.desc(), models.Consultation.id.desc())
+        .offset(params.offset)
+        .limit(params.limit)
+    )
+    return build_page([public_view(session, row, faq=True) for row in rows], params, total)
+
+
+# ---------------------------------------------------------------- 单位办理
+
+
+def list_unit_consultations(
+    session: Session,
+    *,
+    actor: CurrentUser,
+    params: PageParams,
+    status: str | None = None,
+    keyword: str | None = None,
+    mine: bool = False,
+) -> dict[str, Any]:
+    if actor.role != "staff" or actor.unit_id is None:
+        raise AppError(ErrorCode.FORBIDDEN_ROLE, "只有单位经办人员可以查看本单位工作台")
+    query = select(models.Consultation).where(
+        models.Consultation.unit_id == actor.unit_id,
+        models.Consultation.status != CANCELLED,
+    )
+    if status:
+        _validate_status(status)
+        query = query.where(models.Consultation.status == status)
+    if mine:
+        query = query.where(models.Consultation.claimed_by == actor.id)
+    if keyword:
+        pattern = f"%{_escape_like(keyword)}%"
+        query = query.where(
+            or_(
+                models.Consultation.content.ilike(pattern, escape="\\"),
+                models.Consultation.topic_name.ilike(pattern, escape="\\"),
+            )
+        )
+    total = session.scalar(select(func.count()).select_from(query.subquery())) or 0
+    rows = session.scalars(
+        query.order_by(models.Consultation.created_at.desc(), models.Consultation.id.desc())
+        .offset(params.offset)
+        .limit(params.limit)
+    )
+    return build_page([_summary(row, include_claimed=True) for row in rows], params, total)
+
+
+def unit_detail(
+    session: Session, *, actor: CurrentUser, consultation_id: int, identity: InternalClient
+) -> dict[str, Any]:
+    consultation = _load_for_actor(session, consultation_id, actor)
+    if actor.role not in ("staff", "admin"):
+        raise AppError(ErrorCode.NOT_FOUND, "咨询不存在")
+    return detail_view(
+        session,
+        consultation,
+        viewer="admin" if actor.role == "admin" else "staff",
+        actor=actor,
+        identity=identity,
+    )
+
+
+def claim(
+    session: Session, *, actor: CurrentUser, consultation_id: int, payload, directory: InternalClient
+) -> dict[str, Any]:
+    consultation = _load_for_actor(session, consultation_id, actor, for_update=True)
+    if actor.role != "staff":
+        raise AppError(ErrorCode.FORBIDDEN_ROLE, "只有目标单位的经办人员可以认领")
+    if consultation.status != PENDING:
+        raise AppError(ErrorCode.CONFLICT, "该咨询已被认领或已结束")
+    if consultation.claimed_by is not None:
+        raise AppError(ErrorCode.CONFLICT, "该咨询已有经办人")
+    _check_expected(consultation, payload.expected_version)
+    consultation.status = PROCESSING
+    consultation.claimed_by = actor.id
+    consultation.claimed_at = _now()
+    consultation.stage_started_at = consultation.claimed_at
+    consultation.stage_due_at = compute_stage_due(directory, start=consultation.claimed_at.date())
+    _bump(consultation)
+    _event(
+        session,
+        consultation=consultation,
+        event_type="claimed",
+        actor=actor,
+        public_body="咨询已被受理，进入办理中",
+        payload={"claimed_by": actor.id},
+    )
+    _outbox(session, event_type="consultation.assigned_or_claimed.v1", consultation=consultation)
+    session.flush()
+    return {"consultation_id": consultation.id, "status": consultation.status, "row_version": consultation.row_version}
+
+
+def _target_staff(identity: InternalClient, target_user_id: int) -> dict:
+    projection = _student_identity(identity, target_user_id)
+    if not projection or projection.get("role") != "staff" or not projection.get("is_active"):
+        raise AppError(ErrorCode.NOT_FOUND, "目标经办人员不存在或已停用")
+    if projection.get("unit_id") is None:
+        raise AppError(ErrorCode.VALIDATION_FAILED, "目标经办人员未归属单位")
+    return projection
+
+
+def transfer(
+    session: Session,
+    *,
+    actor: CurrentUser,
+    consultation_id: int,
+    payload,
+    identity: InternalClient,
+    directory: InternalClient,
+) -> dict[str, Any]:
+    consultation = _load_for_actor(session, consultation_id, actor, for_update=True)
+    _require_handler(consultation, actor)
+    if consultation.status in (CLOSED, CANCELLED):
+        raise AppError(ErrorCode.CONFLICT, "已结束的咨询不能转办")
+    _check_expected(consultation, payload.expected_version)
+    target = _target_staff(identity, payload.target_user_id)
+    if actor.role == "staff" and target.get("unit_id") != consultation.unit_id:
+        raise AppError(ErrorCode.VALIDATION_FAILED, "只能转给本单位其他经办人")
+    previous = consultation.claimed_by
+    if target.get("unit_id") != consultation.unit_id:
+        consultation.unit_id = int(target["unit_id"])
+        consultation.unit_name = target.get("unit_name") or consultation.unit_name
+    consultation.claimed_by = payload.target_user_id
+    consultation.claimed_at = _now()
+    consultation.stage_started_at = consultation.claimed_at
+    consultation.stage_due_at = compute_stage_due(directory, start=consultation.claimed_at.date())
+    _bump(consultation)
+    _event(
+        session,
+        consultation=consultation,
+        event_type="transferred",
+        actor=actor,
+        reason=payload.reason,
+        public_body="经办人已变更",
+        payload={"from": previous, "to": payload.target_user_id},
+    )
+    _outbox(session, event_type="consultation.assigned_or_claimed.v1", consultation=consultation)
+    session.flush()
+    return {"consultation_id": consultation.id, "claimed_by": consultation.claimed_by}
+
+
+def supplement_request(
+    session: Session, *, actor: CurrentUser, consultation_id: int, payload
+) -> dict[str, Any]:
+    consultation = _load_for_actor(session, consultation_id, actor, for_update=True)
+    _require_handler(consultation, actor)
+    _require_open_for_handling(consultation)
+    _check_expected(consultation, payload.expected_version)
+    _bump(consultation)
+    _event(
+        session,
+        consultation=consultation,
+        event_type="supplement_request",
+        actor=actor,
+        body=payload.content,
+        public_body=payload.content,
+    )
+    session.flush()
+    return {"consultation_id": consultation.id, "row_version": consultation.row_version}
+
+
+def publish_progress(
+    session: Session, *, actor: CurrentUser, consultation_id: int, payload
+) -> dict[str, Any]:
+    consultation = _load_for_actor(session, consultation_id, actor, for_update=True)
+    _require_handler(consultation, actor)
+    _require_open_for_handling(consultation)
+    _check_expected(consultation, payload.expected_version)
+    if consultation.status == SUPERVISING:
+        # 有效进展后按规则回到处理中；督办状态的自动升级由 M4 通知服务负责。
+        consultation.status = PROCESSING
+    _bump(consultation)
+    _event(
+        session,
+        consultation=consultation,
+        event_type="progress",
+        actor=actor,
+        body=payload.content,
+        public_body=payload.content,
+        visibility="public",
+    )
+    _outbox(session, event_type="consultation.progress_changed.v1", consultation=consultation)
+    session.flush()
+    return {"consultation_id": consultation.id, "status": consultation.status}
+
+
+def final_reply(
+    session: Session, *, actor: CurrentUser, consultation_id: int, payload
+) -> dict[str, Any]:
+    consultation = _load_for_actor(session, consultation_id, actor, for_update=True)
+    _require_handler(consultation, actor)
+    _require_open_for_handling(consultation)
+    _check_expected(consultation, payload.expected_version)
+    consultation.final_reply = payload.content
+    if consultation.first_reply_at is None:
+        consultation.first_reply_at = _now()
+    consultation.status = CLOSED
+    consultation.closed_at = _now()
+    unresolved = session.scalars(
+        select(models.Rectification)
+        .where(
+            models.Rectification.consultation_id == consultation.id,
+            models.Rectification.resolution.is_(None),
+        )
+        .order_by(models.Rectification.round.desc())
+    ).first()
+    if unresolved is not None:
+        unresolved.resolution = payload.content
+        unresolved.resolved_at = _now()
+    _bump(consultation)
+    _event(
+        session,
+        consultation=consultation,
+        event_type="final_reply",
+        actor=actor,
+        body=payload.content,
+        public_body=payload.content,
+        visibility="public",
+    )
+    _outbox(session, event_type="consultation.replied.v1", consultation=consultation)
+    if consultation.visibility == "public":
+        _outbox(
+            session,
+            event_type="consultation.publication.changed.v1",
+            consultation=consultation,
+            payload={"action": "published"},
+        )
+    session.flush()
+    return {"consultation_id": consultation.id, "status": consultation.status}
+
+
+def withdraw_reply(
+    session: Session, *, actor: CurrentUser, consultation_id: int, payload
+) -> dict[str, Any]:
+    consultation = _load_for_actor(session, consultation_id, actor, for_update=True)
+    _require_handler(consultation, actor)
+    if consultation.status != CLOSED or not consultation.final_reply:
+        raise AppError(ErrorCode.CONFLICT, "只有已办结且有最终答复的咨询可以撤销答复")
+    _check_expected(consultation, payload.expected_version)
+    previous = consultation.final_reply
+    consultation.final_reply = None
+    consultation.status = PROCESSING
+    consultation.closed_at = None
+    _bump(consultation)
+    _event(
+        session,
+        consultation=consultation,
+        event_type="reply_withdrawn",
+        actor=actor,
+        reason=payload.reason,
+        public_body="最终答复已撤回，重新办理中",
+        payload={"withdrawn_reply": previous},
+    )
+    _outbox(
+        session,
+        event_type="consultation.publication.changed.v1",
+        consultation=consultation,
+        payload={"action": "retracted"},
+    )
+    session.flush()
+    return {"consultation_id": consultation.id, "status": consultation.status}
+
+
+def add_contact_record(
+    session: Session, *, actor: CurrentUser, consultation_id: int, payload
+) -> dict[str, Any]:
+    consultation = _load_for_actor(session, consultation_id, actor, for_update=True)
+    _require_handler(consultation, actor)
+    if consultation.status == CANCELLED:
+        raise AppError(ErrorCode.CONFLICT, "已取消的咨询不能登记联系记录")
+    _check_expected(consultation, payload.expected_version)
+    if payload.method == "phone":
+        if not consultation.phone_included or not consultation.phone_snapshot:
+            raise AppError(ErrorCode.CONFLICT, "该咨询未带入电话，不能登记电话联系")
+        if not consultation.identity_visible_to_unit and actor.role != "admin":
+            raise AppError(ErrorCode.FORBIDDEN, "该咨询对部门匿名，不能登记电话联系")
+    record = models.ContactRecord(
+        consultation_id=consultation.id,
+        recorder_id=actor.id,
+        method=payload.method,
+        result=payload.result,
+        is_public=payload.is_public,
+    )
+    session.add(record)
+    _bump(consultation)
+    _event(
+        session,
+        consultation=consultation,
+        event_type="contact_record",
+        actor=actor,
+        body=payload.result,
+        public_body=payload.result if payload.is_public else None,
+        visibility="public" if payload.is_public else "internal",
+        payload={"method": payload.method, "is_public": payload.is_public},
+    )
+    _outbox(session, event_type="consultation.contact_recorded.v1", consultation=consultation)
+    session.flush()
+    return {"consultation_id": consultation.id, "contact_record_id": record.id}
+
+
+def handler_phone(
+    session: Session, *, actor: CurrentUser, consultation_id: int
+) -> dict[str, Any]:
+    consultation = _load_for_actor(session, consultation_id, actor)
+    _require_handler(consultation, actor)
+    if not consultation.phone_included or not consultation.phone_snapshot:
+        raise AppError(ErrorCode.CONFLICT, "该咨询未带入电话")
+    if not consultation.identity_visible_to_unit and actor.role != "admin":
+        raise AppError(ErrorCode.FORBIDDEN, "该咨询对部门匿名，不提供电话")
+    return {"consultation_id": consultation.id, "phone": consultation.phone_snapshot}
+
+
+def add_evaluation(
+    session: Session, *, actor: CurrentUser, consultation_id: int, payload, follow_up: bool
+) -> dict[str, Any]:
+    consultation = _load_for_actor(session, consultation_id, actor, for_update=True)
+    if actor.role != "student" or consultation.student_id != actor.id:
+        raise AppError(ErrorCode.FORBIDDEN_ROLE, "只有提问学生可以评价")
+    if consultation.status != CLOSED:
+        raise AppError(ErrorCode.CONFLICT, "只有已办结的咨询可以评价")
+    _check_expected(consultation, payload.expected_version)
+    kind = EVALUATION_KIND_FOLLOW_UP if follow_up else EVALUATION_KIND_INITIAL
+    exists = session.scalar(
+        select(func.count())
+        .select_from(models.Evaluation)
+        .where(
+            models.Evaluation.consultation_id == consultation.id,
+            models.Evaluation.kind == kind,
+        )
+    )
+    if exists:
+        raise AppError(
+            ErrorCode.CONFLICT, "已提交过追评" if follow_up else "已提交过评价，不能修改"
+        )
+    if follow_up:
+        initial = session.scalar(
+            select(func.count())
+            .select_from(models.Evaluation)
+            .where(
+                models.Evaluation.consultation_id == consultation.id,
+                models.Evaluation.kind == EVALUATION_KIND_INITIAL,
+            )
+        )
+        if not initial:
+            raise AppError(ErrorCode.CONFLICT, "请先提交首次评价")
+    evaluation = models.Evaluation(
+        consultation_id=consultation.id,
+        kind=kind,
+        student_id=actor.id,
+        rating=payload.rating,
+        comment=payload.comment,
+        is_public=payload.is_public,
+    )
+    session.add(evaluation)
+    _bump(consultation)
+    _event(
+        session,
+        consultation=consultation,
+        event_type="evaluation_follow_up" if follow_up else "evaluation",
+        actor=actor,
+        body=payload.comment,
+        public_body=payload.comment if payload.is_public else None,
+        visibility="public" if payload.is_public else "internal",
+        payload={"rating": payload.rating, "is_public": payload.is_public},
+    )
+    _outbox(session, event_type="consultation.evaluation_added.v1", consultation=consultation)
+    session.flush()
+    return {"consultation_id": consultation.id, "evaluation_id": evaluation.id, "kind": kind}
+
+
+def add_rectification(
+    session: Session, *, actor: CurrentUser, consultation_id: int, payload, directory: InternalClient
+) -> dict[str, Any]:
+    consultation = _load_for_actor(session, consultation_id, actor, for_update=True)
+    _check_expected(consultation, payload.expected_version)
+    if consultation.status in (PENDING, CANCELLED):
+        raise AppError(ErrorCode.CONFLICT, "待受理或已取消的咨询不能提交整改")
+    if actor.role == "student":
+        if consultation.student_id != actor.id:
+            raise AppError(ErrorCode.NOT_FOUND, "咨询不存在")
+        if consultation.status != CLOSED:
+            raise AppError(ErrorCode.CONFLICT, "只有已办结的咨询可以反馈未解决")
+        initiator = "student"
+    else:
+        _require_handler(consultation, actor)
+        initiator = "unit"
+    rounds = (
+        session.scalar(
+            select(func.max(models.Rectification.round)).where(
+                models.Rectification.consultation_id == consultation.id
+            )
+        )
+        or 0
+    )
+    rectification = models.Rectification(
+        consultation_id=consultation.id,
+        round=rounds + 1,
+        initiator=initiator,
+        initiator_id=actor.id,
+        description=payload.description,
+    )
+    session.add(rectification)
+    if consultation.status == CLOSED:
+        consultation.status = PROCESSING
+        consultation.closed_at = None
+        consultation.stage_started_at = _now()
+        consultation.stage_due_at = compute_stage_due(
+            directory, start=consultation.stage_started_at.date()
+        )
+    _bump(consultation)
+    _event(
+        session,
+        consultation=consultation,
+        event_type="rectification",
+        actor=actor,
+        body=payload.description,
+        public_body=payload.description,
+        payload={"round": rectification.round, "initiator": initiator},
+    )
+    _outbox(session, event_type="consultation.progress_changed.v1", consultation=consultation)
+    session.flush()
+    return {
+        "consultation_id": consultation.id,
+        "rectification_id": rectification.id,
+        "round": rectification.round,
+        "status": consultation.status,
+    }
+
+
+def confirm_resolved(
+    session: Session, *, actor: CurrentUser, consultation_id: int, payload
+) -> dict[str, Any]:
+    consultation = _load_for_actor(session, consultation_id, actor, for_update=True)
+    if actor.role != "student" or consultation.student_id != actor.id:
+        raise AppError(ErrorCode.FORBIDDEN_ROLE, "只有提问学生可以确认已解决")
+    if consultation.status == CANCELLED:
+        raise AppError(ErrorCode.CONFLICT, "已取消的咨询不能确认解决")
+    _check_expected(consultation, payload.expected_version)
+    latest = session.scalars(
+        select(models.Rectification)
+        .where(models.Rectification.consultation_id == consultation.id)
+        .order_by(models.Rectification.round.desc())
+    ).first()
+    if latest is not None and latest.initiator == "student" and latest.resolution is None:
+        raise AppError(ErrorCode.CONFLICT, "办理单位尚未答复整改，不能确认已解决")
+    consultation.status = CLOSED
+    consultation.closed_at = _now()
+    _bump(consultation)
+    _event(
+        session,
+        consultation=consultation,
+        event_type="resolved_confirmed",
+        actor=actor,
+        public_body="学生已确认问题解决",
+    )
+    _outbox(session, event_type="consultation.closed.v1", consultation=consultation)
+    session.flush()
+    return {"consultation_id": consultation.id, "status": consultation.status}
+
+
+def close_consultation(
+    session: Session, *, actor: CurrentUser, consultation_id: int, payload
+) -> dict[str, Any]:
+    consultation = _load_for_actor(session, consultation_id, actor, for_update=True)
+    _require_handler(consultation, actor)
+    if consultation.status not in (PROCESSING, SUPERVISING, CLOSED):
+        raise AppError(ErrorCode.CONFLICT, "当前状态不能关闭")
+    _check_expected(consultation, payload.expected_version)
+    if not consultation.final_reply:
+        raise AppError(ErrorCode.CONFLICT, "办结前需要先给出最终答复")
+    latest = session.scalars(
+        select(models.Rectification)
+        .where(models.Rectification.consultation_id == consultation.id)
+        .order_by(models.Rectification.round.desc())
+    ).first()
+    if latest is not None and latest.initiator == "student" and latest.resolution is None:
+        raise AppError(ErrorCode.CONFLICT, "学生反馈未解决，暂不能关闭")
+    consultation.status = CLOSED
+    consultation.closed_at = consultation.closed_at or _now()
+    _bump(consultation)
+    _event(
+        session,
+        consultation=consultation,
+        event_type="closed",
+        actor=actor,
+        body=payload.note,
+        public_body=payload.note or "部门已关闭该咨询",
+    )
+    _outbox(session, event_type="consultation.closed.v1", consultation=consultation)
+    session.flush()
+    return {"consultation_id": consultation.id, "status": consultation.status}
+
+
+# ---------------------------------------------------------------- 管理员动作
+
+
+def list_admin_consultations(
+    session: Session,
+    *,
+    actor: CurrentUser,
+    params: PageParams,
+    status: str | None = None,
+    unit_id: int | None = None,
+    unclaimed: bool = False,
+) -> dict[str, Any]:
+    if actor.role != "admin":
+        raise AppError(ErrorCode.FORBIDDEN_ROLE, "只有学校管理员可以查看全部咨询")
+    query = select(models.Consultation)
+    if status:
+        _validate_status(status)
+        query = query.where(models.Consultation.status == status)
+    if unit_id:
+        query = query.where(models.Consultation.unit_id == unit_id)
+    if unclaimed:
+        query = query.where(models.Consultation.claimed_by.is_(None))
+    total = session.scalar(select(func.count()).select_from(query.subquery())) or 0
+    rows = session.scalars(
+        query.order_by(models.Consultation.created_at.desc(), models.Consultation.id.desc())
+        .offset(params.offset)
+        .limit(params.limit)
+    )
+    return build_page([_summary(row, include_claimed=True) for row in rows], params, total)
+
+
+def assign(
+    session: Session,
+    *,
+    actor: CurrentUser,
+    consultation_id: int,
+    payload,
+    identity: InternalClient,
+    directory: InternalClient,
+    reassign: bool,
+) -> dict[str, Any]:
+    consultation = _consultation_or_404(session, consultation_id, for_update=True)
+    if actor.role != "admin":
+        raise AppError(ErrorCode.FORBIDDEN_ROLE, "只有学校管理员可以分派或改派")
+    if consultation.status in (CLOSED, CANCELLED):
+        raise AppError(ErrorCode.CONFLICT, "已结束的咨询不能分派")
+    if reassign and consultation.claimed_by is None:
+        raise AppError(ErrorCode.CONFLICT, "该咨询尚未认领，不能改派")
+    if not reassign and consultation.claimed_by is not None:
+        raise AppError(ErrorCode.CONFLICT, "该咨询已有经办人，请使用改派")
+    _check_expected(consultation, payload.expected_version)
+    target = _target_staff(identity, payload.target_user_id)
+    previous = consultation.claimed_by
+    consultation.unit_id = int(target["unit_id"])
+    consultation.unit_name = target.get("unit_name") or consultation.unit_name
+    consultation.claimed_by = payload.target_user_id
+    consultation.claimed_at = _now()
+    consultation.status = PROCESSING
+    consultation.stage_started_at = consultation.claimed_at
+    consultation.stage_due_at = compute_stage_due(directory, start=consultation.claimed_at.date())
+    _bump(consultation)
+    _event(
+        session,
+        consultation=consultation,
+        event_type="reassigned" if reassign else "assigned",
+        actor=actor,
+        reason=payload.reason,
+        public_body="咨询已分派给办理单位" if not reassign else "咨询已改派",
+        payload={"from": previous, "to": payload.target_user_id, "unit_id": consultation.unit_id},
+    )
+    _outbox(session, event_type="consultation.assigned_or_claimed.v1", consultation=consultation)
+    session.flush()
+    return {
+        "consultation_id": consultation.id,
+        "claimed_by": consultation.claimed_by,
+        "unit_id": consultation.unit_id,
+    }
+
+
+def direct_update(
+    session: Session, *, actor: CurrentUser, consultation_id: int, payload
+) -> dict[str, Any]:
+    consultation = _consultation_or_404(session, consultation_id, for_update=True)
+    if actor.role != "admin":
+        raise AppError(ErrorCode.FORBIDDEN_ROLE, "只有学校管理员可以直接更新咨询")
+    if consultation.status != PENDING or consultation.claimed_by is not None:
+        raise AppError(ErrorCode.CONFLICT, "仅未被认领的待受理咨询可由管理员直接更新")
+    _check_expected(consultation, payload.expected_version)
+    if payload.content is not None:
+        _set_public_content(consultation, payload.content)
+    if payload.visibility is not None:
+        consultation.visibility = payload.visibility
+    if payload.identity_visible_to_unit is not None:
+        consultation.identity_visible_to_unit = payload.identity_visible_to_unit
+    _bump(consultation)
+    _event(
+        session,
+        consultation=consultation,
+        event_type="edited",
+        actor=actor,
+        body=payload.content,
+        reason=payload.reason,
+        payload={"by": "admin"},
+    )
+    session.flush()
+    return {"consultation_id": consultation.id, "row_version": consultation.row_version}
+
+
+def direct_close(
+    session: Session, *, actor: CurrentUser, consultation_id: int, payload
+) -> dict[str, Any]:
+    consultation = _consultation_or_404(session, consultation_id, for_update=True)
+    if actor.role != "admin":
+        raise AppError(ErrorCode.FORBIDDEN_ROLE, "只有学校管理员可以直接关闭咨询")
+    if consultation.status in (CLOSED, CANCELLED):
+        raise AppError(ErrorCode.CONFLICT, "该咨询已结束")
+    _check_expected(consultation, payload.expected_version)
+    consultation.status = CLOSED
+    consultation.closed_at = _now()
+    _bump(consultation)
+    _event(
+        session,
+        consultation=consultation,
+        event_type="closed",
+        actor=actor,
+        body=payload.note,
+        reason=payload.reason,
+        public_body=payload.note or "咨询已由学校管理员关闭",
+    )
+    _outbox(session, event_type="consultation.closed.v1", consultation=consultation)
+    session.flush()
+    return {"consultation_id": consultation.id, "status": consultation.status}
+
+
+def void_consultation(
+    session: Session, *, actor: CurrentUser, consultation_id: int, payload
+) -> dict[str, Any]:
+    consultation = _consultation_or_404(session, consultation_id, for_update=True)
+    if actor.role != "admin":
+        raise AppError(ErrorCode.FORBIDDEN_ROLE, "只有学校管理员可以作废咨询")
+    if consultation.status == CANCELLED:
+        raise AppError(ErrorCode.CONFLICT, "该咨询已取消或作废")
+    _check_expected(consultation, payload.expected_version)
+    consultation.status = CANCELLED
+    consultation.cancelled_at = _now()
+    _bump(consultation)
+    _event(
+        session,
+        consultation=consultation,
+        event_type="voided",
+        actor=actor,
+        reason=payload.reason,
+        public_body="该咨询已作废",
+    )
+    _outbox(
+        session,
+        event_type="consultation.publication.changed.v1",
+        consultation=consultation,
+        payload={"action": "retracted"},
+    )
+    session.flush()
+    return {"consultation_id": consultation.id, "status": consultation.status}
+
+
+# ---------------------------------------------------------------- 常见问题与隐私申请
+
+
+def nominate_faq(
+    session: Session, *, actor: CurrentUser, payload
+) -> dict[str, Any]:
+    consultation = _consultation_or_404(session, payload.consultation_id)
+    if actor.role not in ("staff", "admin"):
+        raise AppError(ErrorCode.FORBIDDEN_ROLE, "只有办理单位或学校管理员可以提出常见问题标记")
+    if actor.role == "staff" and actor.unit_id != consultation.unit_id:
+        raise AppError(ErrorCode.NOT_FOUND, "咨询不存在")
+    if not _is_public(consultation):
+        raise AppError(ErrorCode.CONFLICT, "只有已办结且公开的咨询可以标记为常见问题")
+    pending = session.scalar(
+        select(func.count())
+        .select_from(models.FaqNomination)
+        .where(
+            models.FaqNomination.consultation_id == consultation.id,
+            models.FaqNomination.status == "pending",
+        )
+    )
+    if pending:
+        raise AppError(ErrorCode.CONFLICT, "该咨询已有待审批的常见问题申请")
+    nomination = models.FaqNomination(
+        consultation_id=consultation.id,
+        unit_id=consultation.unit_id,
+        proposer_id=actor.id,
+        reason=payload.reason,
+    )
+    session.add(nomination)
+    session.flush()
+    return _nomination_view(nomination)
+
+
+def _nomination_view(row: models.FaqNomination) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "consultation_id": row.consultation_id,
+        "unit_id": row.unit_id,
+        "proposer_id": row.proposer_id,
+        "reason": row.reason,
+        "status": row.status,
+        "decided_by": row.decided_by,
+        "decided_at": _iso(row.decided_at),
+        "decision_reason": row.decision_reason,
+        "created_at": _iso(row.created_at),
+    }
+
+
+def list_nominations(
+    session: Session,
+    *,
+    actor: CurrentUser,
+    params: PageParams,
+    status: str | None = None,
+) -> dict[str, Any]:
+    query = select(models.FaqNomination)
+    if actor.role == "admin":
+        pass
+    elif actor.role == "staff" and actor.unit_id is not None:
+        query = query.where(models.FaqNomination.unit_id == actor.unit_id)
+    else:
+        raise AppError(ErrorCode.FORBIDDEN_ROLE, "无权查看常见问题申请")
+    if status:
+        query = query.where(models.FaqNomination.status == status)
+    total = session.scalar(select(func.count()).select_from(query.subquery())) or 0
+    rows = session.scalars(
+        query.order_by(models.FaqNomination.id.desc()).offset(params.offset).limit(params.limit)
+    )
+    return build_page([_nomination_view(row) for row in rows], params, total)
+
+
+def decide_nomination(
+    session: Session, *, actor: CurrentUser, nomination_id: int, payload
+) -> dict[str, Any]:
+    if actor.role != "admin":
+        raise AppError(ErrorCode.FORBIDDEN_ROLE, "只有学校管理员可以审批常见问题标记")
+    nomination = session.scalars(
+        select(models.FaqNomination).where(models.FaqNomination.id == nomination_id).with_for_update()
+    ).one_or_none()
+    if nomination is None:
+        raise AppError(ErrorCode.NOT_FOUND, "申请不存在")
+    if nomination.status != "pending":
+        raise AppError(ErrorCode.CONFLICT, "该申请已处理")
+    nomination.status = payload.status
+    nomination.decided_by = actor.id
+    nomination.decided_at = _now()
+    nomination.decision_reason = payload.decision_reason
+    consultation = _consultation_or_404(session, nomination.consultation_id)
+    _event(
+        session,
+        consultation=consultation,
+        event_type="faq_marking_decided",
+        actor=actor,
+        reason=payload.decision_reason,
+        payload={"nomination_id": nomination.id, "status": payload.status},
+    )
+    session.flush()
+    return _nomination_view(nomination)
+
+
+def create_privacy_request(
+    session: Session, *, actor: CurrentUser, payload
+) -> dict[str, Any]:
+    consultation = _load_for_actor(session, payload.consultation_id, actor)
+    if not _is_public(consultation):
+        raise AppError(ErrorCode.CONFLICT, "只有已办结且公开的咨询可以申请打码或转受限")
+    existing = session.scalar(
+        select(func.count())
+        .select_from(models.PrivacyRequest)
+        .where(
+            models.PrivacyRequest.consultation_id == consultation.id,
+            models.PrivacyRequest.status == "pending",
+        )
+    )
+    if existing:
+        raise AppError(ErrorCode.CONFLICT, "该咨询已有待审批的隐私申请")
+    request = models.PrivacyRequest(
+        consultation_id=consultation.id,
+        requester_id=actor.id,
+        requester_role=actor.role,
+        request_type=payload.request_type,
+        reason=payload.reason,
+    )
+    session.add(request)
+    session.flush()
+    return _privacy_view(request)
+
+
+def _privacy_view(row: models.PrivacyRequest) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "consultation_id": row.consultation_id,
+        "requester_id": row.requester_id,
+        "requester_role": row.requester_role,
+        "request_type": row.request_type,
+        "reason": row.reason,
+        "status": row.status,
+        "decided_by": row.decided_by,
+        "decided_at": _iso(row.decided_at),
+        "decision_reason": row.decision_reason,
+        "created_at": _iso(row.created_at),
+    }
+
+
+def list_privacy_requests(
+    session: Session, *, actor: CurrentUser, params: PageParams, status: str | None = None
+) -> dict[str, Any]:
+    query = select(models.PrivacyRequest)
+    if actor.role == "admin":
+        pass
+    else:
+        query = query.where(models.PrivacyRequest.requester_id == actor.id)
+    if status:
+        query = query.where(models.PrivacyRequest.status == status)
+    total = session.scalar(select(func.count()).select_from(query.subquery())) or 0
+    rows = session.scalars(
+        query.order_by(models.PrivacyRequest.id.desc()).offset(params.offset).limit(params.limit)
+    )
+    return build_page([_privacy_view(row) for row in rows], params, total)
+
+
+def decide_privacy_request(
+    session: Session, *, actor: CurrentUser, request_id: int, payload
+) -> dict[str, Any]:
+    if actor.role != "admin":
+        raise AppError(ErrorCode.FORBIDDEN_ROLE, "只有学校管理员可以审批隐私申请")
+    request = session.scalars(
+        select(models.PrivacyRequest).where(models.PrivacyRequest.id == request_id).with_for_update()
+    ).one_or_none()
+    if request is None:
+        raise AppError(ErrorCode.NOT_FOUND, "申请不存在")
+    if request.status != "pending":
+        raise AppError(ErrorCode.CONFLICT, "该申请已处理")
+    consultation = _consultation_or_404(session, request.consultation_id, for_update=True)
+    action = "none"
+    if payload.status == "approved":
+        if request.request_type == "redact":
+            if not payload.redacted_content:
+                raise AppError(
+                    ErrorCode.VALIDATION_FAILED,
+                    "批准打码时必须提供遮挡后的公开版本正文",
+                    field_errors={"redacted_content": "缺少遮挡后的正文"},
+                )
+            consultation.public_content = payload.redacted_content
+            consultation.redacted_at = _now()
+            action = "replaced"
+        else:
+            consultation.visibility = "restricted"
+            action = "retracted"
+        _bump(consultation)
+    request.status = payload.status
+    request.decided_by = actor.id
+    request.decided_at = _now()
+    request.decision_reason = payload.decision_reason
+    _event(
+        session,
+        consultation=consultation,
+        event_type="privacy_decided",
+        actor=actor,
+        reason=payload.decision_reason,
+        payload={
+            "request_id": request.id,
+            "request_type": request.request_type,
+            "status": payload.status,
+        },
+    )
+    if action != "none":
+        _outbox(
+            session,
+            event_type="consultation.publication.changed.v1",
+            consultation=consultation,
+            payload={"action": action, "request_id": request.id},
+        )
+    session.flush()
+    return {"request": _privacy_view(request), "publication_action": action}

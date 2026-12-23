@@ -4,7 +4,7 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, edited, ready_for_review]
   push:
-    branches: [main]
+    branches: [main, 'member/*']
 
 permissions:
   contents: read
@@ -27,7 +27,96 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_HEAD_BRANCH: ${{ github.event.pull_request.head.ref }}
+          PR_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
         run: python scripts/check_repository.py --base "$BASE_SHA" --head "$HEAD_SHA"
-      - name: Check main conventions
+      - name: Check pushed branch conventions
         if: github.event_name == 'push'
-        run: python scripts/check_repository.py --check-head
+        env:
+          PUSH_BRANCH: ${{ github.ref_name }}
+        run: python scripts/check_repository.py --check-head --branch "$PUSH_BRANCH"
+
+  backend-tests:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      IT_POSTGRES_ADMIN_URL: postgresql+psycopg://postgres:postgres@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Install backend dependencies
+        run: uv sync --project backend
+      - name: Run shared package unit tests
+        run: uv run --project backend pytest -c backend/pyproject.toml backend/tests
+      - name: Run boundary and contract tests against real PostgreSQL
+        run: uv run --project backend pytest -c backend/pyproject.toml tests
+
+  deploy-config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Validate compose file
+        run: docker compose -f deploy/compose/docker-compose.yml config --quiet
+      - name: Check database init script syntax
+        run: sh -n deploy/postgres/init-databases.sh
+
+  frontend-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: frontend/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile
+      - name: Build frontend
+        working-directory: frontend
+        run: pnpm build
+
+  admin-web-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: frontend/admin-web/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: frontend/admin-web/pnpm-lock.yaml
+      - name: Install admin-web dependencies
+        working-directory: frontend/admin-web
+        run: pnpm install --frozen-lockfile
+      - name: Build admin-web（含 vue-tsc 类型检查）
+        working-directory: frontend/admin-web
+        run: pnpm build

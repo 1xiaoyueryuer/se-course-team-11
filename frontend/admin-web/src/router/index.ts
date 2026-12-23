@@ -1,0 +1,96 @@
+/** 路由与守卫：本端只服务学校管理员，未登录或角色不符一律回到登录页。 */
+
+import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
+
+import { setUnauthorizedHandler, tokenStore } from '@/api/client'
+import { useAuthStore } from '@/stores/auth'
+
+const routes: RouteRecordRaw[] = [
+  {
+    path: '/login',
+    name: 'login',
+    component: () => import('@/views/LoginView.vue'),
+    meta: { public: true, title: '管理员登录' },
+  },
+  {
+    path: '/',
+    component: () => import('@/layouts/AdminLayout.vue'),
+    children: [
+      { path: '', redirect: { name: 'accounts' } },
+      {
+        path: 'accounts',
+        name: 'accounts',
+        component: () => import('@/views/AccountsView.vue'),
+        meta: { title: '账号管理' },
+      },
+      {
+        path: 'directory',
+        name: 'directory',
+        component: () => import('@/views/DirectoryView.vue'),
+        meta: { title: '单位与主题' },
+      },
+      {
+        path: 'calendar',
+        name: 'calendar',
+        component: () => import('@/views/CalendarView.vue'),
+        meta: { title: '工作日历与时限' },
+      },
+      {
+        path: 'audits',
+        name: 'audits',
+        component: () => import('@/views/AuditsView.vue'),
+        meta: { title: '变更审计' },
+      },
+    ],
+  },
+  {
+    path: '/forbidden',
+    name: 'forbidden',
+    component: () => import('@/views/ForbiddenView.vue'),
+    meta: { public: true, title: '无权访问' },
+  },
+  {
+    path: '/:pathMatch(.*)*',
+    name: 'not-found',
+    component: () => import('@/views/NotFoundView.vue'),
+    meta: { public: true, title: '页面不存在' },
+  },
+]
+
+const router = createRouter({
+  history: createWebHistory(),
+  routes,
+})
+
+router.beforeEach(async (to) => {
+  document.title = to.meta.title ? `${String(to.meta.title)}｜学校管理员端` : '学校管理员端'
+  if (to.meta.public) {
+    return true
+  }
+  const auth = useAuthStore()
+  if (!tokenStore.get()) {
+    return { name: 'login', query: to.fullPath === '/' ? {} : { redirect: to.fullPath } }
+  }
+  if (!auth.user) {
+    try {
+      await auth.loadMe()
+    } catch {
+      auth.reset()
+      return { name: 'login' }
+    }
+  }
+  if (!auth.isAdmin) {
+    return { name: 'forbidden' }
+  }
+  return true
+})
+
+setUnauthorizedHandler(() => {
+  const auth = useAuthStore()
+  auth.reset()
+  if (router.currentRoute.value.name !== 'login') {
+    void router.push({ name: 'login' })
+  }
+})
+
+export default router

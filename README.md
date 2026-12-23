@@ -35,7 +35,7 @@ deploy/
   compose/docker-compose.yml  本地编排：PostgreSQL＋db-init＋六个服务＋网关
   docker/Dockerfile.services  七个部署单元共用镜像
   postgres/init-databases.sh  建库、六个 schema 与六个登录角色（幂等）
-frontend/                     当前为 S1 单 SPA；M2 起拆为 student-web/、unit-web/、admin-web/
+frontend/                     已建 admin-web/（学校管理员端）；其余为 S1 单 SPA，M3 起拆为 student-web/、unit-web/
 tests/                        真实进程＋真实 PostgreSQL 的边界与契约测试
 docs/                         需求、架构、功能方案、模板与证据（见 docs/README.md）
   archive/                    旧 S1 与上一轮实现的归档文档（见 archive/README.md）
@@ -124,7 +124,11 @@ uv run --project backend pytest -c backend/pyproject.toml tests            # 集
 # 共享包单元测试（不连数据库）
 uv run --project backend pytest -c backend/pyproject.toml backend/tests
 
-# 前端（当前仍是 S1 单 SPA；M2 起改为三套各自构建）
+# 前端：admin-web（学校管理员端，开发端口 5175，开发时 /api 代理到网关）
+cd frontend/admin-web && pnpm install && pnpm build
+cd frontend/admin-web && pnpm dev          # 需要网关已在 127.0.0.1:8080，可用 VITE_PROXY_TARGET 覆盖
+
+# 前端：尚未拆分的 S1 单 SPA（M3 起被 student-web／unit-web 取代）
 cd frontend && pnpm install && pnpm build
 
 # 仓库约定（任意阶段都适用）
@@ -134,8 +138,8 @@ python scripts/check_repository.py --check-head   # 校验当前提交标题
 
 - 集成测试默认连接 `postgresql+psycopg://postgres:postgres@127.0.0.1:5432/postgres`，可用 `IT_POSTGRES_ADMIN_URL` 覆盖；测试库名固定为 `se_course_it_test`（以 `_test` 结尾）并在每次运行前重建，不会动开发库。本机该端口被占用时，可用 `deploy/compose` 的覆盖文件换端口。
 - 测试覆盖：六个服务与网关的真实 `/healthz`；**每个账号对自己 schema 可建表、对他人 schema 的读写均被数据库拒绝**；迁移版本表落在各自 schema；网关不代理 `/internal/*`；上游不可用时返回 503 而非空数据；`request_id` 生成与透传；错误信封只含 `code`／`message`／`request_id`（字段级失败才带 `field_errors`）；分页默认值与上限；幂等键重复与冲突。
-- GitHub Actions 检查中文标题、PR 是否来自四个固定成员分支，并运行共享包单测、真实 PostgreSQL 集成测试、compose 配置与初始化脚本语法检查、前端构建；自动检查只覆盖部分形式约定，功能完整性与修改范围仍需人工审核。
-- 前端三套拆分后的测试命令在 M2—M3 落地时原位更新。
+- GitHub Actions 检查中文标题、PR 是否来自四个固定成员分支，并运行共享包单测、真实 PostgreSQL 集成测试、compose 配置与初始化脚本语法检查、前端构建（S1 单 SPA 与 admin-web 各一个任务）；自动检查只覆盖部分形式约定，功能完整性与修改范围仍需人工审核。
+- 前端 `admin-web` 用 pnpm 12 构建：`pnpm-workspace.yaml` 里的 `allowBuilds` 是安装必需项（否则 esbuild／vue-demi 的安装脚本被忽略会中断安装）。student-web／unit-web 拆分后的命令在 M3 落地时原位更新。
 
 ## 组员给智能体的开工提示
 

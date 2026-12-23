@@ -99,3 +99,24 @@ jobs:
       - name: Build frontend
         working-directory: frontend
         run: pnpm build
+
+  admin-web-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: frontend/admin-web/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: frontend/admin-web/pnpm-lock.yaml
+      - name: Install admin-web dependencies
+        working-directory: frontend/admin-web
+        run: pnpm install --frozen-lockfile
+      - name: Build admin-web（含 vue-tsc 类型检查）
+        working-directory: frontend/admin-web
+        run: pnpm build

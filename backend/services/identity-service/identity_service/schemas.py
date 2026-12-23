@@ -157,3 +157,12 @@ class ProjectionOut(BaseModel):
     unit_code: str | None
     unit_name: str | None
     has_phone: bool
+
+
+class PhoneOut(BaseModel):
+    """预留电话（内部接口专用）：只在学生选择“带入电话”时由咨询读取一次并保存快照。"""
+
+    user_id: int
+    is_active: bool
+    has_phone: bool
+    phone: str | None

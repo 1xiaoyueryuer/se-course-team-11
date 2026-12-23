@@ -1,0 +1,357 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import { ElMessage } from 'element-plus'
+import { useRoute, useRouter } from 'vue-router'
+
+import { newIdempotencyKey, toApiError } from '@/api/client'
+import {
+  addEvaluation,
+  addFollowUpEvaluation,
+  addMessage,
+  addRectification,
+  cancelConsultation,
+  confirmResolved,
+  fetchMyConsultation,
+  updateConsultation,
+} from '@/api/consultation'
+import type { ConsultationDetail, TimelineEvent } from '@/types/api'
+
+const route = useRoute()
+const router = useRouter()
+const id = Number(route.params.id)
+
+const detail = ref<ConsultationDetail | null>(null)
+const loading = ref(false)
+const messageText = ref('')
+const sending = ref(false)
+
+const evaluationVisible = ref(false)
+const evalRating = ref(5)
+const evalComment = ref('')
+const evalPublic = ref(true)
+const evalSaving = ref(false)
+
+const followUpVisible = ref(false)
+const followUpRating = ref(5)
+const followUpComment = ref('')
+const followUpPublic = ref(false)
+const followUpSaving = ref(false)
+
+const rectVisible = ref(false)
+const rectDesc = ref('')
+const rectSaving = ref(false)
+
+const editVisible = ref(false)
+const editContent = ref('')
+const editSaving = ref(false)
+
+const canEdit = computed(() => detail.value?.status === 'pending' && !detail.value?.claimed)
+const canCancel = computed(() => detail.value?.status === 'pending')
+const canAddMessage = computed(() => detail.value && detail.value.status !== 'cancelled')
+const canEvaluate = computed(() => {
+  if (!detail.value) return false
+  return (
+    detail.value.status === 'closed' &&
+    !detail.value.evaluations.some((ev) => ev.kind === 'initial')
+  )
+})
+const canFollowUp = computed(() => {
+  if (!detail.value) return false
+  return (
+    detail.value.status === 'closed' &&
+    detail.value.evaluations.some((ev) => ev.kind === 'initial') &&
+    !detail.value.evaluations.some((ev) => ev.kind === 'follow_up')
+  )
+})
+const canRectify = computed(() => detail.value?.status === 'closed')
+const canConfirmResolved = computed(() => {
+  if (!detail.value) return false
+  const last = detail.value.rectifications.at(-1)
+  return detail.value.status === 'closed' && !!last && last.resolution && !last.resolved_at
+})
+
+const statusLabel: Record<string, string> = {
+  pending: '待受理',
+  processing: '办理中',
+  supervising: '办理中',
+  closed: '已办结',
+  cancelled: '已取消',
+}
+
+onMounted(async () => {
+  await loadDetail()
+})
+
+async function loadDetail(): Promise<void> {
+  loading.value = true
+  try {
+    detail.value = await fetchMyConsultation(id)
+  } catch (error) {
+    ElMessage.error(toApiError(error).message)
+  } finally {
+    loading.value = false
+  }
+}
+
+const events = computed<TimelineEvent[]>(() => detail.value?.events ?? [])
+
+async function handleCancel(): Promise<void> {
+  if (!detail.value) return
+  try {
+    detail.value = await cancelConsultation(detail.value.id)
+    ElMessage.success('已取消')
+  } catch (error) {
+    ElMessage.error(toApiError(error).message)
+  }
+}
+
+async function handleSendMessage(): Promise<void> {
+  if (!messageText.value || !detail.value) return
+  sending.value = true
+  try {
+    detail.value = await addMessage(detail.value.id, { body: messageText.value }, newIdempotencyKey())
+    messageText.value = ''
+  } catch (error) {
+    ElMessage.error(toApiError(error).message)
+  } finally {
+    sending.value = false
+  }
+}
+
+async function handleEvaluation(): Promise<void> {
+  if (!detail.value) return
+  evalSaving.value = true
+  try {
+    detail.value = await addEvaluation(
+      detail.value.id,
+      { rating: evalRating.value, comment: evalComment.value || undefined, is_public: evalPublic.value },
+      newIdempotencyKey(),
+    )
+    evaluationVisible.value = false
+    ElMessage.success('评价已提交')
+  } catch (error) {
+    ElMessage.error(toApiError(error).message)
+  } finally {
+    evalSaving.value = false
+  }
+}
+
+async function handleFollowUp(): Promise<void> {
+  if (!detail.value) return
+  followUpSaving.value = true
+  try {
+    detail.value = await addFollowUpEvaluation(
+      detail.value.id,
+      { rating: followUpRating.value, comment: followUpComment.value || undefined, is_public: followUpPublic.value },
+      newIdempotencyKey(),
+    )
+    followUpVisible.value = false
+    ElMessage.success('追评已提交')
+  } catch (error) {
+    ElMessage.error(toApiError(error).message)
+  } finally {
+    followUpSaving.value = false
+  }
+}
+
+async function handleRectification(): Promise<void> {
+  if (!detail.value) return
+  rectSaving.value = true
+  try {
+    detail.value = await addRectification(
+      detail.value.id,
+      { description: rectDesc.value },
+      newIdempotencyKey(),
+    )
+    rectVisible.value = false
+    rectDesc.value = ''
+    ElMessage.success('整改已提交')
+  } catch (error) {
+    ElMessage.error(toApiError(error).message)
+  } finally {
+    rectSaving.value = false
+  }
+}
+
+async function handleConfirmResolved(): Promise<void> {
+  if (!detail.value) return
+  try {
+    detail.value = await confirmResolved(detail.value.id, newIdempotencyKey())
+    ElMessage.success('已确认解决')
+  } catch (error) {
+    ElMessage.error(toApiError(error).message)
+  }
+}
+
+async function handleEdit(): Promise<void> {
+  if (!detail.value) return
+  editSaving.value = true
+  try {
+    detail.value = await updateConsultation(detail.value.id, {
+      content: editContent.value,
+      image_ids: detail.value.images.map((img) => img.image_id),
+    })
+    editVisible.value = false
+    ElMessage.success('已更新')
+  } catch (error) {
+    ElMessage.error(toApiError(error).message)
+  } finally {
+    editSaving.value = false
+  }
+}
+</script>
+
+<template>
+  <div class="page-card" style="max-width: 860px; margin: 0 auto" v-loading="loading">
+    <template v-if="detail">
+      <div style="display: flex; justify-content: space-between; align-items: center">
+        <h2>咨询 #{{ detail.id }}</h2>
+        <el-tag :type="detail.status === 'cancelled' ? 'info' : ''">
+          {{ statusLabel[detail.status] ?? detail.status }}
+        </el-tag>
+      </div>
+
+      <el-descriptions :column="2" border style="margin-bottom: 16px">
+        <el-descriptions-item label="类型">
+          {{ { consultation: '事务咨询', suggestion: '意见建议', complaint: '投诉举报', repair: '报修建议' }[detail.type] ?? detail.type }}
+        </el-descriptions-item>
+        <el-descriptions-item label="主题">{{ detail.topic_name }}</el-descriptions-item>
+        <el-descriptions-item label="受理单位">{{ detail.unit_name }}</el-descriptions-item>
+        <el-descriptions-item label="公开范围">{{ detail.visibility === 'public' ? '公开' : '受限' }}</el-descriptions-item>
+        <el-descriptions-item label="提交时间">{{ detail.created_at }}</el-descriptions-item>
+        <el-descriptions-item label="版本">{{ detail.row_version }}</el-descriptions-item>
+      </el-descriptions>
+
+      <el-card shadow="never" style="margin-bottom: 16px">
+        <template #header>正文</template>
+        <div style="white-space: pre-wrap">{{ detail.content }}</div>
+        <div v-if="detail.images.length" style="display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap">
+          <el-image
+            v-for="img in detail.images"
+            :key="img.image_id"
+            :src="img.url ?? undefined"
+            style="width: 100px; height: 100px; object-fit: cover; border-radius: 4px"
+            fit="cover"
+          />
+        </div>
+      </el-card>
+
+      <div v-if="canCancel" style="margin-bottom: 16px">
+        <el-popconfirm title="确定取消该咨询？取消后不可恢复。" @confirm="handleCancel">
+          <template #reference>
+            <el-button type="danger" plain>取消咨询</el-button>
+          </template>
+        </el-popconfirm>
+      </div>
+
+      <div v-if="canEdit && !editVisible" style="margin-bottom: 16px">
+        <el-button @click="editContent = detail.content; editVisible = true">编辑咨询</el-button>
+      </div>
+
+      <div v-if="editVisible" style="margin-bottom: 16px">
+        <el-input v-model="editContent" type="textarea" :rows="4" maxlength="1000" show-word-limit />
+        <el-button style="margin-top: 8px" type="primary" :loading="editSaving" @click="handleEdit">保存</el-button>
+        <el-button @click="editVisible = false">取消</el-button>
+      </div>
+
+      <el-card shadow="never" style="margin-bottom: 16px">
+        <template #header>时间线</template>
+        <el-timeline>
+          <el-timeline-item
+            v-for="event in events"
+            :key="event.id"
+            :timestamp="event.created_at"
+            placement="top"
+          >
+            <template v-if="event.event_type === 'created'">📝 发起咨询</template>
+            <template v-else-if="event.event_type === 'claimed'">✅ 已认领</template>
+            <template v-else-if="event.event_type === 'closed'">🏁 已办结</template>
+            <template v-else-if="event.event_type === 'cancelled'">❌ 已取消</template>
+            <template v-else>{{ event.event_type }}</template>
+            <div v-if="event.text" style="margin-top: 4px; color: #606266">{{ event.text }}</div>
+            <div v-if="event.reason" class="muted">原因：{{ event.reason }}</div>
+          </el-timeline-item>
+        </el-timeline>
+      </el-card>
+
+      <template v-if="detail.final_reply">
+        <el-card shadow="never" style="margin-bottom: 16px">
+          <template #header>正式答复</template>
+          <div style="white-space: pre-wrap">{{ detail.final_reply }}</div>
+        </el-card>
+      </template>
+
+      <el-card v-if="detail.evaluations.length" shadow="never" style="margin-bottom: 16px">
+        <template #header>评价</template>
+        <div v-for="ev in detail.evaluations" :key="ev.id" style="margin-bottom: 8px">
+          <el-rate :model-value="ev.rating" disabled show-score />
+          <span v-if="ev.comment" style="margin-left: 8px">{{ ev.comment }}</span>
+          <span class="muted" style="margin-left: 8px">{{ ev.kind === 'initial' ? '初评' : '追评' }}</span>
+        </div>
+      </el-card>
+
+      <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px">
+        <el-button v-if="canEvaluate" type="primary" @click="evaluationVisible = true">评价</el-button>
+        <el-button v-if="canFollowUp" @click="followUpVisible = true">追评</el-button>
+        <el-button v-if="canRectify" @click="rectVisible = true">提交整改</el-button>
+        <el-button v-if="canConfirmResolved" type="success" @click="handleConfirmResolved">确认已解决</el-button>
+      </div>
+
+      <el-card v-if="evaluationVisible" shadow="never" style="margin-bottom: 16px">
+        <template #header>评价</template>
+        <el-form label-position="top">
+          <el-form-item label="评分">
+            <el-rate v-model="evalRating" />
+          </el-form-item>
+          <el-form-item label="评语（选填）">
+            <el-input v-model="evalComment" type="textarea" :rows="3" maxlength="500" show-word-limit />
+          </el-form-item>
+          <el-checkbox v-model="evalPublic">公开评价</el-checkbox>
+          <el-button style="margin-top: 12px" type="primary" :loading="evalSaving" @click="handleEvaluation">提交</el-button>
+          <el-button @click="evaluationVisible = false">取消</el-button>
+        </el-form>
+      </el-card>
+
+      <el-card v-if="followUpVisible" shadow="never" style="margin-bottom: 16px">
+        <template #header>追评</template>
+        <el-form label-position="top">
+          <el-form-item label="评分">
+            <el-rate v-model="followUpRating" />
+          </el-form-item>
+          <el-form-item label="评语（选填）">
+            <el-input v-model="followUpComment" type="textarea" :rows="3" maxlength="500" show-word-limit />
+          </el-form-item>
+          <el-checkbox v-model="followUpPublic">公开追评</el-checkbox>
+          <el-button style="margin-top: 12px" type="primary" :loading="followUpSaving" @click="handleFollowUp">提交追评</el-button>
+          <el-button @click="followUpVisible = false">取消</el-button>
+        </el-form>
+      </el-card>
+
+      <el-card v-if="rectVisible" shadow="never" style="margin-bottom: 16px">
+        <template #header>提交整改说明</template>
+        <el-input v-model="rectDesc" type="textarea" :rows="3" maxlength="500" show-word-limit placeholder="说明还需要整改的事项" />
+        <el-button style="margin-top: 12px" type="primary" :loading="rectSaving" @click="handleRectification">提交</el-button>
+        <el-button @click="rectVisible = false">取消</el-button>
+      </el-card>
+
+      <el-card v-if="canAddMessage" shadow="never" style="margin-bottom: 16px">
+        <template #header>追加消息</template>
+        <el-input
+          v-model="messageText"
+          type="textarea"
+          :rows="3"
+          maxlength="500"
+          show-word-limit
+          placeholder="补充说明或上传补充材料说明"
+        />
+        <el-button style="margin-top: 12px" type="primary" :loading="sending" :disabled="!messageText" @click="handleSendMessage">
+          发送
+        </el-button>
+      </el-card>
+
+      <div>
+        <el-button @click="router.back">返回</el-button>
+      </div>
+    </template>
+  </div>
+</template>

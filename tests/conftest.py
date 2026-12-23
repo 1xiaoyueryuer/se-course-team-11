@@ -1,166 +1,397 @@
+"""集成测试夹具：真实 PostgreSQL 与七个真实 uvicorn 进程。
+
+测试不复用任何固定端口或既有数据库：
+- 在 ``se_course_it_test``（以 ``_test`` 结尾）中建六个 schema 与六个测试账号，
+  账号名带 ``se_it_`` 前缀，避免影响本地开发库与生产账号；
+- 每个服务用自己的账号执行自己的 Alembic 迁移；
+- 六个业务服务与网关各占一个动态空闲端口，网关的上游地址指向这些端口。
+
+若本机没有可达的 PostgreSQL，测试整体跳过并在原因中说明，不伪造通过。
+"""
+
+from __future__ import annotations
+
 import os
-import shutil
+import socket
+import subprocess
 import sys
-import tempfile
-from collections.abc import Generator
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
-from alembic import command
-from alembic.config import Config
-from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, text
-from sqlalchemy.engine import make_url
-from sqlalchemy.orm import Session
+import sqlalchemy as sa
 
-ROOT = Path(__file__).resolve().parents[1]
-BACKEND_DIR = ROOT / "backend"
-if str(BACKEND_DIR) not in sys.path:
-    sys.path.insert(0, str(BACKEND_DIR))
+REPO_ROOT = Path(__file__).resolve().parents[1]
+LOG_DIR = REPO_ROOT / "work" / "it-logs"
 
-TEST_DATABASE_URL = os.environ.setdefault(
-    "DATABASE_URL",
-    "postgresql+psycopg://postgres:postgres@127.0.0.1:5432/se_course_test",
+ADMIN_URL = os.environ.get(
+    "IT_POSTGRES_ADMIN_URL", "postgresql+psycopg://postgres:postgres@127.0.0.1:5432/postgres"
 )
-os.environ.setdefault("JWT_SECRET", "test-secret-that-is-longer-than-thirty-two-characters")
-os.environ["UPLOAD_DIR"] = tempfile.mkdtemp(prefix="se-course-acceptance-uploads-")
-os.environ.setdefault("JWT_TTL_MINUTES", "720")
-os.environ["BCRYPT_ROUNDS"] = "4"
+TEST_DB_NAME = "se_course_it_test"
+ROLE_PREFIX = "se_it_"
+ROLE_PASSWORD = "it_dev_password"
+JWT_SECRET = "integration-test-jwt-secret-at-least-32-chars"
+INTERNAL_TOKEN = "integration-test-internal-token"
+# 集成测试用的模拟账号口令：只在测试进程内使用，不写入仓库配置样例之外的地方。
+SEED_ADMIN_USERNAME = "admin"
+SEED_ADMIN_PASSWORD = "it-admin-password-123"
+SEED_DEMO_PASSWORD = "it-demo-password-123"
 
-from app.core.security import hash_password  # noqa: E402
-from app.db.session import SessionLocal, engine  # noqa: E402
-from app.main import app  # noqa: E402
-from app.models import Unit, User  # noqa: E402
-from app.seed import seed_units  # noqa: E402
+# (域名, 包名, 数据库环境变量, 迁移配置)
+SERVICES: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "identity",
+        "identity_service",
+        "IDENTITY_DATABASE_URL",
+        "backend/services/identity-service/alembic.ini",
+    ),
+    (
+        "directory",
+        "directory_service",
+        "DIRECTORY_DATABASE_URL",
+        "backend/services/directory-service/alembic.ini",
+    ),
+    (
+        "consultation",
+        "consultation_service",
+        "CONSULTATION_DATABASE_URL",
+        "backend/services/consultation-service/alembic.ini",
+    ),
+    (
+        "notification",
+        "notification_service",
+        "NOTIFICATION_DATABASE_URL",
+        "backend/services/notification-service/alembic.ini",
+    ),
+    (
+        "analytics",
+        "analytics_service",
+        "ANALYTICS_DATABASE_URL",
+        "backend/services/analytics-service/alembic.ini",
+    ),
+    ("ai", "ai_service", "AI_DATABASE_URL", "backend/services/ai-service/alembic.ini"),
+)
+
+DOMAINS = tuple(name for name, _, _, _ in SERVICES)
 
 
-def _ensure_test_database() -> None:
-    url = make_url(TEST_DATABASE_URL)
-    if not (url.database or "").endswith("_test"):
-        raise RuntimeError("验收测试数据库名必须以 _test 结尾，避免误操作开发库")
-    admin_engine = create_engine(url.set(database="postgres"), isolation_level="AUTOCOMMIT")
-    try:
-        with admin_engine.connect() as connection:
+@dataclass
+class Platform:
+    """测试期间可用的平台入口与凭据。"""
+
+    service_urls: dict[str, str]
+    gateway_url: str
+    dead_gateway_url: str
+    role_urls: dict[str, str] = field(default_factory=dict)
+    processes: list[subprocess.Popen] = field(default_factory=list)
+    logs: dict[str, Path] = field(default_factory=dict)
+    seed_admin: str = SEED_ADMIN_USERNAME
+    seed_admin_password: str = SEED_ADMIN_PASSWORD
+    seed_demo_password: str = SEED_DEMO_PASSWORD
+
+    def url(self, domain: str) -> str:
+        return self.service_urls[domain]
+
+    def role_url(self, domain: str) -> str:
+        return self.role_urls[domain]
+
+    def log_tail(self, label: str, lines: int = 25) -> str:
+        path = self.logs.get(label)
+        if path is None or not path.exists():
+            return f"（没有 {label} 的日志）"
+        content = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        return "\n".join(content[-lines:])
+
+
+def free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+ADMIN_BASE = sa.engine.make_url(ADMIN_URL)
+
+
+def database_url(database: str, *, domain: str | None = None) -> str:
+    """按管理连接的主机与端口拼出目标库连接串；给出域名时换成该服务的测试账号。
+
+    注意 ``str(URL)`` 会把口令渲染成 ``***``，必须用 ``render_as_string(hide_password=False)``。
+    """
+
+    if domain is None:
+        url = ADMIN_BASE.set(database=database)
+    else:
+        url = ADMIN_BASE.set(
+            database=database, username=f"{ROLE_PREFIX}{domain}", password=ROLE_PASSWORD
+        )
+    return url.render_as_string(hide_password=False)
+
+
+def _admin_engine(database: str) -> sa.Engine:
+    return sa.create_engine(database_url(database), isolation_level="AUTOCOMMIT")
+
+
+def _prepare_database() -> None:
+    admin = _admin_engine("postgres")
+    with admin.connect() as connection:
+        connection.execute(sa.text(f'DROP DATABASE IF EXISTS "{TEST_DB_NAME}" WITH (FORCE)'))
+        connection.execute(sa.text(f'CREATE DATABASE "{TEST_DB_NAME}"'))
+    admin.dispose()
+
+    engine = _admin_engine(TEST_DB_NAME)
+    with engine.connect() as connection:
+        connection.execute(sa.text("REVOKE CREATE ON SCHEMA public FROM PUBLIC"))
+        for domain in DOMAINS:
+            role = f"{ROLE_PREFIX}{domain}"
             exists = connection.execute(
-                text("SELECT 1 FROM pg_database WHERE datname = :name"),
-                {"name": url.database},
+                sa.text("SELECT 1 FROM pg_roles WHERE rolname = :role"), {"role": role}
             ).scalar()
             if not exists:
-                connection.execute(text(f'CREATE DATABASE "{url.database}"'))
-    finally:
-        admin_engine.dispose()
-
-
-def _upgrade_database() -> None:
-    config = Config(str(BACKEND_DIR / "alembic.ini"))
-    config.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
-    config.set_main_option("sqlalchemy.url", TEST_DATABASE_URL)
-    command.upgrade(config, "head")
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _prepare_database() -> Generator[None, None, None]:
-    _ensure_test_database()
-    _upgrade_database()
-    yield
-    shutil.rmtree(os.environ["UPLOAD_DIR"], ignore_errors=True)
-
-
-@pytest.fixture(autouse=True)
-def _clean_database() -> None:
-    with engine.begin() as connection:
-        tables = connection.execute(
-            text(
-                "SELECT tablename FROM pg_tables "
-                "WHERE schemaname = 'public' AND tablename <> 'alembic_version'"
+                connection.execute(sa.text(f'CREATE ROLE "{role}" LOGIN'))
+            connection.execute(sa.text(f'ALTER ROLE "{role}" WITH PASSWORD \'{ROLE_PASSWORD}\''))
+            connection.execute(sa.text(f'CREATE SCHEMA IF NOT EXISTS "{domain}" AUTHORIZATION "{role}"'))
+            connection.execute(sa.text(f'ALTER SCHEMA "{domain}" OWNER TO "{role}"'))
+            connection.execute(sa.text(f'REVOKE ALL ON SCHEMA "{domain}" FROM PUBLIC'))
+            connection.execute(sa.text(f'GRANT ALL ON SCHEMA "{domain}" TO "{role}"'))
+            connection.execute(
+                sa.text(f'ALTER ROLE "{role}" IN DATABASE "{TEST_DB_NAME}" SET search_path = {domain}')
             )
-        ).scalars().all()
-        if tables:
-            quoted = ", ".join(f'"{name}"' for name in tables)
-            connection.execute(text(f"TRUNCATE TABLE {quoted} RESTART IDENTITY CASCADE"))
-    upload_root = Path(os.environ["UPLOAD_DIR"])
-    if upload_root.exists():
-        for child in upload_root.iterdir():
-            if child.is_dir():
-                shutil.rmtree(child)
-            else:
-                child.unlink()
+            connection.execute(sa.text(f'REVOKE ALL ON SCHEMA public FROM "{role}"'))
+    engine.dispose()
 
 
-@pytest.fixture
-def db_session() -> Generator[Session, None, None]:
-    with SessionLocal() as session:
-        yield session
-
-
-@pytest.fixture(autouse=True)
-def seeded_units(db_session: Session, _clean_database) -> dict[str, Unit]:
-    units = seed_units(db_session)
-    db_session.commit()
-    return {unit.code: unit for unit in units}
-
-
-@pytest.fixture
-def client() -> Generator[TestClient, None, None]:
-    with TestClient(app) as test_client:
-        yield test_client
-
-
-@pytest.fixture
-def staff_factory(db_session: Session, seeded_units: dict[str, Unit]):
-    def create(unit_code: str, password: str = "StaffPass123", display_name: str = "联系人"):
-        unit = seeded_units[unit_code]
-        user = User(
-            role="staff",
-            username=unit.code,
-            phone=None,
-            display_name=display_name,
-            password_hash=hash_password(password),
-            unit_id=unit.id,
+def _run_migrations(env: dict[str, str]) -> None:
+    for domain, _, db_env, ini in SERVICES:
+        command = [sys.executable, "-m", "alembic", "-c", ini, "upgrade", "head"]
+        result = subprocess.run(
+            command,
+            cwd=REPO_ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
         )
-        db_session.add(user)
-        db_session.commit()
-        db_session.refresh(user)
-        return user
+        if result.returncode != 0:
+            raise AssertionError(
+                f"{domain} 迁移失败（退出码 {result.returncode}）：\n"
+                f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+            )
+        if db_env not in env:
+            raise AssertionError(f"缺少 {db_env} 环境变量")
 
-    return create
 
+def _run_seed(env: dict[str, str], module: str) -> str:
+    """用真实种子脚本预置模拟数据（没有管理员或目录数据，整轮测试就无从验证）。"""
 
-@pytest.fixture
-def register_student(client):
-    def create(
-        student_no: str,
-        phone: str,
-        password: str = "StudentPass123",
-        display_name: str = "验收学生",
-    ):
-        response = client.post(
-            "/api/v1/auth/register",
-            json={
-                "student_no": student_no,
-                "phone": phone,
-                "password": password,
-                "display_name": display_name,
-            },
+    result = subprocess.run(
+        [sys.executable, "-m", module],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise AssertionError(
+            f"{module} 种子失败（退出码 {result.returncode}）：\n"
+            f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         )
-        assert response.status_code == 201, response.text
-        body = response.json()
-        return {
-            "token": body["access_token"],
-            "user": body["user"],
-            "headers": {"Authorization": f"Bearer {body['access_token']}"},
+    return result.stdout
+
+
+def _seed_all(env: dict[str, str]) -> None:
+    _run_seed(
+        {
+            **env,
+            "SEED_ADMIN_PASSWORD": SEED_ADMIN_PASSWORD,
+            "SEED_DEMO_PASSWORD": SEED_DEMO_PASSWORD,
+        },
+        "identity_service.seed",
+    )
+    _run_seed(env, "directory_service.seed")
+
+
+def _start_process(command: list[str], env: dict[str, str], log_path: Path) -> subprocess.Popen:
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    handle = log_path.open("w", encoding="utf-8")
+    process = subprocess.Popen(command, cwd=REPO_ROOT, env=env, stdout=handle, stderr=subprocess.STDOUT)
+    process._dsh_log_handle = handle  # type: ignore[attr-defined]
+    return process
+
+
+def _wait_http(url: str, *, timeout: float, process: subprocess.Popen, label: str, logs: dict) -> None:
+    deadline = time.time() + timeout
+    last_error = ""
+    while time.time() < deadline:
+        if process.poll() is not None:
+            raise AssertionError(f"{label} 进程提前退出（退出码 {process.returncode}）")
+        try:
+            with urllib.request.urlopen(url, timeout=2) as response:
+                if response.status == 200:
+                    return
+                last_error = f"HTTP {response.status}"
+        except urllib.error.HTTPError as exc:
+            last_error = f"HTTP {exc.code}"
+        except Exception as exc:  # noqa: BLE001 - 启动等待期间任何异常都表示尚未就绪
+            last_error = type(exc).__name__
+        time.sleep(0.3)
+    path = logs.get(label)
+    tail = path.read_text(encoding="utf-8", errors="replace")[-2000:] if path and path.exists() else ""
+    raise AssertionError(f"{label} 未在 {timeout} 秒内就绪（最后错误：{last_error}）\n日志尾部：\n{tail}")
+
+
+@pytest.fixture(scope="session")
+def platform() -> Platform:
+    try:
+        probe = _admin_engine("postgres")
+        with probe.connect() as connection:
+            connection.execute(sa.text("SELECT 1"))
+        probe.dispose()
+    except Exception as exc:  # noqa: BLE001 - 环境缺失时跳过，并在原因中写清
+        pytest.skip(f"本机 PostgreSQL 不可达（{ADMIN_URL}）：{exc.__class__.__name__} {exc}")
+
+    _prepare_database()
+
+    role_urls = {domain: database_url(TEST_DB_NAME, domain=domain) for domain in DOMAINS}
+    base_env = {
+        **os.environ,
+        "JWT_SECRET": JWT_SECRET,
+        "INTERNAL_TOKEN": INTERNAL_TOKEN,
+        "LOG_LEVEL": "WARNING",
+        "PYTHONUNBUFFERED": "1",
+    }
+    migration_env = {**base_env, **{db_env: role_urls[domain] for domain, _, db_env, _ in SERVICES}}
+    _run_migrations(migration_env)
+    _seed_all(migration_env)
+
+    service_ports = {domain: free_port() for domain in DOMAINS}
+    gateway_port = free_port()
+    dead_gateway_port = free_port()
+    logs: dict[str, Path] = {}
+    processes: list[subprocess.Popen] = []
+
+    for domain, package, db_env, _ in SERVICES:
+        port = service_ports[domain]
+        log_path = LOG_DIR / f"{domain}.log"
+        logs[domain] = log_path
+        env = {
+            **base_env,
+            db_env: role_urls[domain],
         }
-
-    return create
-
-
-@pytest.fixture
-def login(client):
-    def create(username: str, password: str):
-        response = client.post(
-            "/api/v1/auth/login", json={"username": username, "password": password}
+        if domain == "directory":
+            # 目录的管理动作会用身份服务的内部投影复核管理员状态。
+            env["IDENTITY_BASE_URL"] = f"http://127.0.0.1:{service_ports['identity']}"
+        if domain == "consultation":
+            # 咨询校验主题／单位事实、学生电话快照与工作日历，都走目标服务的内部接口。
+            env["IDENTITY_BASE_URL"] = f"http://127.0.0.1:{service_ports['identity']}"
+            env["DIRECTORY_BASE_URL"] = f"http://127.0.0.1:{service_ports['directory']}"
+            env["CONSULTATION_UPLOAD_DIR"] = str(LOG_DIR / "consultation-uploads")
+        process = _start_process(
+            [
+                sys.executable,
+                "-m",
+                "uvicorn",
+                f"{package}.main:app",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+                "--log-level",
+                "warning",
+            ],
+            env,
+            log_path,
         )
-        assert response.status_code == 200, response.text
-        return {"Authorization": f"Bearer {response.json()['access_token']}"}
+        processes.append(process)
 
-    return create
+    service_urls = {domain: f"http://127.0.0.1:{service_ports[domain]}" for domain in DOMAINS}
+    for domain, _, _, _ in SERVICES:
+        _wait_http(
+            f"{service_urls[domain]}/healthz",
+            timeout=40,
+            process=processes[DOMAINS.index(domain)],
+            label=domain,
+            logs=logs,
+        )
+
+    gateway_env = {
+        **base_env,
+        **{f"{domain.upper()}_BASE_URL": service_urls[domain] for domain in DOMAINS},
+        "HEALTH_TIMEOUT_SECONDS": "2",
+    }
+    logs["gateway"] = LOG_DIR / "gateway.log"
+    gateway_process = _start_process(
+        [
+            sys.executable,
+            "-m",
+            "uvicorn",
+            "gateway.main:app",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(gateway_port),
+            "--log-level",
+            "warning",
+        ],
+        gateway_env,
+        logs["gateway"],
+    )
+    processes.append(gateway_process)
+    gateway_url = f"http://127.0.0.1:{gateway_port}"
+    _wait_http(f"{gateway_url}/healthz", timeout=40, process=gateway_process, label="gateway", logs=logs)
+
+    # 上游故意不可达的第二个网关：用于验证“不谎报健康、不用空数据冒充成功”。
+    dead_env = {**gateway_env, "AI_BASE_URL": f"http://127.0.0.1:{free_port()}"}
+    logs["dead-gateway"] = LOG_DIR / "dead-gateway.log"
+    dead_process = _start_process(
+        [
+            sys.executable,
+            "-m",
+            "uvicorn",
+            "gateway.main:app",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(dead_gateway_port),
+            "--log-level",
+            "warning",
+        ],
+        dead_env,
+        logs["dead-gateway"],
+    )
+    processes.append(dead_process)
+    dead_gateway_url = f"http://127.0.0.1:{dead_gateway_port}"
+    # 该网关 /healthz 预期为 503，因此只等待端口可连接。
+    deadline = time.time() + 40
+    while time.time() < deadline:
+        try:
+            urllib.request.urlopen(f"{dead_gateway_url}/healthz", timeout=2)
+            break
+        except urllib.error.HTTPError:
+            break
+        except Exception:  # noqa: BLE001
+            time.sleep(0.3)
+
+    platform = Platform(
+        service_urls=service_urls,
+        gateway_url=gateway_url,
+        dead_gateway_url=dead_gateway_url,
+        role_urls=role_urls,
+        processes=processes,
+        logs=logs,
+    )
+    try:
+        yield platform
+    finally:
+        for process in processes:
+            if process.poll() is None:
+                process.terminate()
+        for process in processes:
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+            handle = getattr(process, "_dsh_log_handle", None)
+            if handle is not None:
+                handle.close()

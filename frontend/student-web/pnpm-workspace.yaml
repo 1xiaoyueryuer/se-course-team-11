@@ -1,0 +1,6 @@
+# pnpm 12 settings (moved here from the "pnpm" field in package.json).
+# Allow esbuild (vite dependency) and vue-demi to run install scripts; without
+# these entries pnpm 12 aborts the install with ERR_PNPM_IGNORED_BUILDS.
+allowBuilds:
+  esbuild: true
+  vue-demi: true

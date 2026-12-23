@@ -1,0 +1,236 @@
+# 本地演示编排：PostgreSQL 16（单库六 schema）＋六个业务服务＋网关＋账号种子。
+# 用法（仓库根目录）：
+#   docker compose -f deploy/compose/docker-compose.yml up -d db db-init
+#   docker compose -f deploy/compose/docker-compose.yml up -d
+# 环境变量样例见 deploy/compose/.env.example。浏览器只访问网关 8080；
+# 业务服务端口只绑定 127.0.0.1 供本地调试与集成测试。
+# 端口 5432／8080 已被其他项目占用时，用本地覆盖文件改绑主机端口（不要改本文件）。
+name: se-course-team-11
+
+x-service-env: &service-env
+  JWT_SECRET: ${JWT_SECRET:-dev-compose-jwt-secret-at-least-32-characters}
+  JWT_TTL_MINUTES: ${JWT_TTL_MINUTES:-30}
+  INTERNAL_TOKEN: ${INTERNAL_TOKEN:-dev-compose-internal-token}
+  CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174,http://localhost:5175,http://127.0.0.1:5175}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+
+x-service-defaults: &service-defaults
+  build:
+    context: ../..
+    dockerfile: deploy/docker/Dockerfile.services
+  restart: unless-stopped
+  depends_on:
+    db:
+      condition: service_healthy
+    db-init:
+      condition: service_completed_successfully
+
+x-db-password: &db-password ${SE_SERVICE_PASSWORD:-se_course_dev_password}
+x-identity-dsn: &identity-dsn postgresql+psycopg://se_identity:${SE_SERVICE_PASSWORD:-se_course_dev_password}@db:5432/se_course
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: se_course
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      TZ: UTC
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d se_course"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  db-init:
+    image: postgres:16-alpine
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGUSER: postgres
+      PGPASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      DB_NAME: se_course
+      SE_SERVICE_PASSWORD: *db-password
+      TZ: UTC
+    volumes:
+      - ../postgres/init-databases.sh:/init-databases.sh:ro
+    entrypoint: ["sh", "/init-databases.sh"]
+
+  identity:
+    <<: *service-defaults
+    command: >
+      sh -c "alembic -c services/identity-service/alembic.ini upgrade head &&
+      uvicorn identity_service.main:app --host 0.0.0.0 --port 8001"
+    environment:
+      <<: *service-env
+      IDENTITY_DATABASE_URL: *identity-dsn
+    ports:
+      - "127.0.0.1:8001:8001"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  # 一次性预置模拟数据（幂等：已存在的条目只报告不覆盖）。口令取自本地 .env，无默认真值。
+  seed:
+    <<: *service-defaults
+    restart: "no"
+    command: sh -c "python -m identity_service.seed && python -m directory_service.seed"
+    environment:
+      <<: *service-env
+      IDENTITY_DATABASE_URL: *identity-dsn
+      DIRECTORY_DATABASE_URL: postgresql+psycopg://se_directory:${SE_SERVICE_PASSWORD:-se_course_dev_password}@db:5432/se_course
+      IDENTITY_BASE_URL: http://identity:8001
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-dev-seed-admin-password}
+      SEED_DEMO_PASSWORD: ${SEED_DEMO_PASSWORD:-dev-seed-demo-password}
+    depends_on:
+      identity:
+        condition: service_healthy
+      directory:
+        condition: service_healthy
+
+  directory:
+    <<: *service-defaults
+    command: >
+      sh -c "alembic -c services/directory-service/alembic.ini upgrade head &&
+      uvicorn directory_service.main:app --host 0.0.0.0 --port 8002"
+    environment:
+      <<: *service-env
+      DIRECTORY_DATABASE_URL: postgresql+psycopg://se_directory:${SE_SERVICE_PASSWORD:-se_course_dev_password}@db:5432/se_course
+      IDENTITY_BASE_URL: http://identity:8001
+    ports:
+      - "127.0.0.1:8002:8002"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  consultation:
+    <<: *service-defaults
+    command: >
+      sh -c "alembic -c services/consultation-service/alembic.ini upgrade head &&
+      uvicorn consultation_service.main:app --host 0.0.0.0 --port 8003"
+    environment:
+      <<: *service-env
+      CONSULTATION_DATABASE_URL: postgresql+psycopg://se_consultation:${SE_SERVICE_PASSWORD:-se_course_dev_password}@db:5432/se_course
+      UPLOAD_DIR: /app/var/uploads
+    volumes:
+      - uploads:/app/var/uploads
+    ports:
+      - "127.0.0.1:8003:8003"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  notification:
+    <<: *service-defaults
+    command: >
+      sh -c "alembic -c services/notification-service/alembic.ini upgrade head &&
+      uvicorn notification_service.main:app --host 0.0.0.0 --port 8004"
+    environment:
+      <<: *service-env
+      NOTIFICATION_DATABASE_URL: postgresql+psycopg://se_notification:${SE_SERVICE_PASSWORD:-se_course_dev_password}@db:5432/se_course
+    ports:
+      - "127.0.0.1:8004:8004"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8004/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  analytics:
+    <<: *service-defaults
+    command: >
+      sh -c "alembic -c services/analytics-service/alembic.ini upgrade head &&
+      uvicorn analytics_service.main:app --host 0.0.0.0 --port 8005"
+    environment:
+      <<: *service-env
+      ANALYTICS_DATABASE_URL: postgresql+psycopg://se_analytics:${SE_SERVICE_PASSWORD:-se_course_dev_password}@db:5432/se_course
+    ports:
+      - "127.0.0.1:8005:8005"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8005/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  ai:
+    <<: *service-defaults
+    command: >
+      sh -c "alembic -c services/ai-service/alembic.ini upgrade head &&
+      uvicorn ai_service.main:app --host 0.0.0.0 --port 8006"
+    environment:
+      <<: *service-env
+      AI_DATABASE_URL: postgresql+psycopg://se_ai:${SE_SERVICE_PASSWORD:-se_course_dev_password}@db:5432/se_course
+      UPLOAD_DIR: /app/var/uploads
+    volumes:
+      - uploads:/app/var/uploads
+    ports:
+      - "127.0.0.1:8006:8006"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8006/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  gateway:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.services
+    restart: unless-stopped
+    command: >
+      uvicorn gateway.main:app --host 0.0.0.0 --port 8080
+    environment:
+      IDENTITY_BASE_URL: http://identity:8001
+      DIRECTORY_BASE_URL: http://directory:8002
+      CONSULTATION_BASE_URL: http://consultation:8003
+      NOTIFICATION_BASE_URL: http://notification:8004
+      ANALYTICS_BASE_URL: http://analytics:8005
+      AI_BASE_URL: http://ai:8006
+      UPSTREAM_TIMEOUT_SECONDS: ${UPSTREAM_TIMEOUT_SECONDS:-30}
+      HEALTH_TIMEOUT_SECONDS: ${HEALTH_TIMEOUT_SECONDS:-3}
+      MAX_REQUEST_MB: ${MAX_REQUEST_MB:-20}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174,http://localhost:5175,http://127.0.0.1:5175}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "8080:8080"
+    depends_on:
+      identity:
+        condition: service_healthy
+      directory:
+        condition: service_healthy
+      consultation:
+        condition: service_healthy
+      notification:
+        condition: service_healthy
+      analytics:
+        condition: service_healthy
+      ai:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=5)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+volumes:
+  pgdata:
+  uploads:

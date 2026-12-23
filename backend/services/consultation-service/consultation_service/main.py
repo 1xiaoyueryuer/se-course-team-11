@@ -1,0 +1,58 @@
+"""咨询办理服务应用入口。
+
+M1 提供统一契约（错误信封、``request_id``、CORS）与 ``/healthz``；F03 加入学生提交、图片、
+我的咨询与公开大厅；F04 加入单位办理、整改评价、常见问题标记与隐私申请。
+
+路由按调用方分组：``router_student``／``router_unit``／``router_admin``／``router_public``／
+``router_privacy``／``router_images`` 经网关的 ``/api/v1`` 前缀，``router_internal`` 只对内网开放。
+"""
+
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+
+from consultation_service.config import get_settings
+from consultation_service.db import get_database
+from consultation_service.deps import close_upstream_clients
+from consultation_service.router_admin import router as admin_router
+from consultation_service.router_images import router as images_router
+from consultation_service.router_internal import router as internal_router
+from consultation_service.router_privacy import router as privacy_router
+from consultation_service.router_public import router as public_router
+from consultation_service.router_student import router as student_router
+from consultation_service.router_unit import router as unit_router
+from se_course_common.web import create_service_app
+
+SERVICE_NAME = "consultation"
+VERSION = "0.2.0"
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    yield
+    close_upstream_clients()
+    get_database().dispose()
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+    app = create_service_app(
+        service_name=SERVICE_NAME,
+        title="咨询办理服务",
+        version=VERSION,
+        cors_origins=settings.cors_origin_list,
+        log_level=settings.log_level,
+        lifespan=lifespan,
+        health_checks=[("database", get_database().check)],
+    )
+    app.include_router(student_router)
+    app.include_router(unit_router)
+    app.include_router(admin_router)
+    app.include_router(public_router)
+    app.include_router(privacy_router)
+    app.include_router(images_router)
+    app.include_router(internal_router)
+    return app
+
+
+app = create_app()

@@ -9,6 +9,7 @@ from identity_service.deps import CurrentUserDep, SessionDep
 from identity_service.schemas import (
     LoginRequest,
     LogoutRequest,
+    ProfileUpdateRequest,
     RefreshRequest,
     SelfUserOut,
     TokenOut,
@@ -67,4 +68,15 @@ def me(session: SessionDep, current: CurrentUserDep) -> SelfUserOut:
     """返回本人最小资料；停用或令牌版本失效立即拒绝。"""
 
     user = service.checked_current_user(session, current=current)
+    return service.self_view(user)
+
+
+@router.patch("/me", response_model=SelfUserOut, summary="修改本人身份类别")
+def update_me(
+    payload: ProfileUpdateRequest, session: SessionDep, current: CurrentUserDep
+) -> SelfUserOut:
+    """仅学生可改本人身份类别；停用或令牌版本失效立即拒绝，写审计。"""
+
+    user = service.update_self_profile(session, current=current, payload=payload)
+    session.commit()
     return service.self_view(user)

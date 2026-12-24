@@ -13,6 +13,13 @@ export async function fetchMe(): Promise<SelfUser> {
   return data
 }
 
+export async function updateProfile(identityCategory: string): Promise<SelfUser> {
+  const { data } = await http.patch<SelfUser>('/api/v1/auth/me', {
+    identity_category: identityCategory,
+  })
+  return data
+}
+
 export async function logout(refreshToken: string): Promise<void> {
   await http.post('/api/v1/auth/logout', { refresh_token: refreshToken })
 }

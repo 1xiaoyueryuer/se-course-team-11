@@ -5,9 +5,9 @@
 """
 
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 USERNAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]{3,63}$"
 PHONE_PATTERN = r"^[0-9+\- ]{6,20}$"
@@ -40,6 +40,14 @@ class RefreshRequest(BaseModel):
 
 class LogoutRequest(RefreshRequest):
     pass
+
+
+class ProfileUpdateRequest(BaseModel):
+    """学生在个人中心可修改的本人资料：当前仅身份类别（限三类）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    identity_category: Literal["本科生", "硕士研究生", "博士研究生"]
 
 
 class ReasonRequest(BaseModel):

@@ -47,6 +47,18 @@ const routes: RouteRecordRaw[] = [
         component: () => import('@/views/PublicDetailView.vue'),
         meta: { title: '公开详情' },
       },
+      {
+        path: 'ai',
+        name: 'ai',
+        component: () => import('@/views/AiAssistantView.vue'),
+        meta: { title: '智能问答' },
+      },
+      {
+        path: 'profile',
+        name: 'profile',
+        component: () => import('@/views/ProfileView.vue'),
+        meta: { title: '个人中心' },
+      },
     ],
   },
   {

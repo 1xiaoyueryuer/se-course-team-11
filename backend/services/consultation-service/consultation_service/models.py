@@ -94,11 +94,19 @@ class Consultation(Base):
 
 
 class Attachment(Base):
-    """图片元数据；``consultation_id`` 为空表示学生刚上传、尚未提交。"""
+    """图片元数据；``consultation_id`` 为空表示学生刚上传、尚未提交。
+
+    ``storage_key`` 永远是原始图片，只给授权角色读取；管理员确认图片打码后，
+    遮挡后的公开副本单独存到 ``public_storage_key``，原图不被覆盖。
+    """
 
     __tablename__ = "attachments"
     __table_args__ = (
         CheckConstraint(_in_list("mime", ("image/jpeg", "image/png")), name="ck_attachments_mime"),
+        CheckConstraint(
+            _in_list("public_mime", ("image/jpeg", "image/png")),
+            name="ck_attachments_public_mime",
+        ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -114,6 +122,13 @@ class Attachment(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+    # 公开遮挡副本：未打码时为空；重置打码时生成新键，旧公开副本不再对外可读。
+    public_storage_key: Mapped[str | None] = mapped_column(String(64), unique=True)
+    public_mime: Mapped[str | None] = mapped_column(String(64))
+    public_size_bytes: Mapped[int | None] = mapped_column(Integer)
+    redacted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    redacted_by: Mapped[int | None] = mapped_column(BigInteger)
+    redaction_reason: Mapped[str | None] = mapped_column(Text)
 
 
 class TimelineEvent(Base):

@@ -42,6 +42,9 @@ async function handleLogout(): Promise<void> {
         <el-menu-item index="sensitive-findings" :route="{ name: 'sensitive-findings' }">
           敏感信息提示
         </el-menu-item>
+        <el-menu-item index="image-redaction" :route="{ name: 'image-redaction' }">
+          图片打码
+        </el-menu-item>
         <el-menu-item index="messages" :route="{ name: 'messages' }">
           <span class="message-entry">
             消息中心

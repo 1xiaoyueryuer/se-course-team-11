@@ -4,6 +4,7 @@ import { ElMessage } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
 
 import { newIdempotencyKey, toApiError } from '@/api/client'
+import SecureImage from '@/components/SecureImage.vue'
 import {
   addEvaluation,
   addFollowUpEvaluation,
@@ -226,7 +227,7 @@ async function handleEdit(): Promise<void> {
         <template #header>正文</template>
         <div style="white-space: pre-wrap">{{ detail.content }}</div>
         <div v-if="detail.images.length" style="display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap">
-          <el-image
+          <SecureImage
             v-for="img in detail.images"
             :key="img.image_id"
             :src="img.url ?? undefined"

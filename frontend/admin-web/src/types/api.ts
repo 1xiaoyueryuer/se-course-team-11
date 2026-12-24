@@ -175,3 +175,25 @@ export interface SensitiveFinding {
   suggested_redacted_text: string
   consultation: SensitiveFindingConsultation | null
 }
+
+export interface AdminConsultationImage {
+  image_id: number
+  mime: string
+  size_bytes: number
+  url: string
+  public_url: string | null
+  redacted: boolean
+  redacted_at: string | null
+  redacted_by: number | null
+  redaction_reason: string | null
+}
+
+export interface AdminConsultationImages {
+  consultation_id: number
+  type: string
+  topic_name: string
+  unit_name: string
+  closed_at: string | null
+  row_version: number
+  images: AdminConsultationImage[]
+}

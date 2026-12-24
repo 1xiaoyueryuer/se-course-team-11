@@ -607,40 +607,246 @@ def _attachments(session: Session, consultation_id: int) -> list[models.Attachme
     )
 
 
-def _image_view(rows: list[models.Attachment]) -> list[dict[str, Any]]:
+def _image_view(
+    rows: list[models.Attachment],
+    *,
+    public: bool = False,
+    include_redaction: bool = False,
+) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        has_public = row.public_storage_key is not None
+        if public:
+            key = row.public_storage_key if has_public else row.storage_key
+            mime = (row.public_mime or row.mime) if has_public else row.mime
+            size = (
+                row.public_size_bytes
+                if has_public and row.public_size_bytes is not None
+                else row.size_bytes
+            )
+        else:
+            key = row.storage_key
+            mime = row.mime
+            size = row.size_bytes
+        item: dict[str, Any] = {
+            "image_id": row.id,
+            "mime": mime,
+            "size_bytes": size,
+            "url": f"/api/v1/images/{key}",
+        }
+        if public or include_redaction:
+            item["redacted"] = row.redacted_at is not None
+        if include_redaction and not public:
+            item["public_url"] = (
+                f"/api/v1/images/{row.public_storage_key}" if row.public_storage_key else None
+            )
+        items.append(item)
+    return items
+
+
+def _admin_image_view(rows: list[models.Attachment]) -> list[dict[str, Any]]:
     return [
         {
             "image_id": row.id,
             "mime": row.mime,
             "size_bytes": row.size_bytes,
             "url": f"/api/v1/images/{row.storage_key}",
+            "public_url": (
+                f"/api/v1/images/{row.public_storage_key}" if row.public_storage_key else None
+            ),
+            "redacted": row.redacted_at is not None,
+            "redacted_at": _iso(row.redacted_at),
+            "redacted_by": row.redacted_by,
+            "redaction_reason": row.redaction_reason,
         }
         for row in rows
     ]
 
 
+def _can_view_original(consultation: models.Consultation, actor: CurrentUser) -> bool:
+    """原图只允许提问学生本人、目标单位经办人与学校管理员查看。"""
+
+    if actor.role == "admin":
+        return True
+    if actor.role == "student":
+        return consultation.student_id == actor.id
+    if actor.role == "staff":
+        return actor.unit_id == consultation.unit_id
+    return False
+
+
 def image_for_reader(
     session: Session, *, key: str, actor: CurrentUser
-) -> tuple[models.Attachment, models.Consultation | None]:
-    """读取授权：公开咨询的图片（公开版本）对所有登录用户可见；未提交的原图仅上传者与管理员可见。"""
+) -> tuple[models.Attachment, models.Consultation | None, str, str]:
+    """读取授权，返回 (附件, 咨询, 实际读取的对象键, MIME)。
+
+    - 公开遮挡副本键：公开咨询对所有登录用户可读；非公开时按咨询归属授权；
+    - 原图键：已有公开遮挡副本时只允许本人／目标单位经办人／管理员读取；未打码时
+      已办结公开咨询对所有登录用户可读，否则按咨询归属授权。
+    """
 
     from consultation_service import storage
 
     if not storage.is_valid_key(key):
         raise AppError(ErrorCode.NOT_FOUND, "图片不存在")
     attachment = session.scalars(
-        select(models.Attachment).where(models.Attachment.storage_key == key)
+        select(models.Attachment).where(
+            or_(
+                models.Attachment.storage_key == key,
+                models.Attachment.public_storage_key == key,
+            )
+        )
     ).one_or_none()
     if attachment is None:
         raise AppError(ErrorCode.NOT_FOUND, "图片不存在")
     if attachment.consultation_id is None:
         if attachment.uploader_id != actor.id and actor.role != "admin":
             raise AppError(ErrorCode.NOT_FOUND, "图片不存在")
-        return attachment, None
+        return attachment, None, attachment.storage_key, attachment.mime
     consultation = _consultation_or_404(session, attachment.consultation_id)
+    if attachment.public_storage_key == key:
+        if not _is_public(consultation):
+            _load_for_actor(session, consultation.id, actor)
+        return (
+            attachment,
+            consultation,
+            attachment.public_storage_key,
+            attachment.public_mime or attachment.mime,
+        )
+    # 原图键
+    if attachment.public_storage_key is not None:
+        if not _can_view_original(consultation, actor):
+            raise AppError(ErrorCode.NOT_FOUND, "图片不存在")
+        return attachment, consultation, attachment.storage_key, attachment.mime
     if _is_public(consultation):
-        return attachment, consultation
-    return attachment, _load_for_actor(session, consultation.id, actor)
+        return attachment, consultation, attachment.storage_key, attachment.mime
+    _load_for_actor(session, consultation.id, actor)
+    return attachment, consultation, attachment.storage_key, attachment.mime
+
+
+def list_admin_consultation_images(
+    session: Session, *, actor: CurrentUser, params: PageParams
+) -> dict[str, Any]:
+    """管理员图片打码工作台：列出已办结公开且包含图片的咨询。"""
+
+    if actor.role != "admin":
+        raise AppError(ErrorCode.FORBIDDEN_ROLE, "只有学校管理员可以查看图片打码列表")
+    with_images = select(models.Attachment.consultation_id).where(
+        models.Attachment.consultation_id.is_not(None)
+    )
+    query = select(models.Consultation).where(
+        models.Consultation.id.in_(with_images),
+        models.Consultation.status == CLOSED,
+        models.Consultation.visibility == "public",
+    )
+    total = session.scalar(select(func.count()).select_from(query.subquery())) or 0
+    rows = session.scalars(
+        query.order_by(models.Consultation.closed_at.desc(), models.Consultation.id.desc())
+        .offset(params.offset)
+        .limit(params.limit)
+    )
+    items = [
+        {
+            "consultation_id": row.id,
+            "type": row.type,
+            "topic_name": row.topic_name,
+            "unit_name": row.unit_name,
+            "closed_at": _iso(row.closed_at),
+            "row_version": row.row_version,
+            "images": _admin_image_view(_attachments(session, row.id)),
+        }
+        for row in rows
+    ]
+    return build_page(items, params, total)
+
+
+def redact_image(
+    session: Session,
+    *,
+    actor: CurrentUser,
+    consultation_id: int,
+    image_id: int,
+    filename: str | None,
+    content_type: str,
+    content: bytes,
+    reason: str,
+) -> dict[str, Any]:
+    """管理员人工确认图片打码：保存公开遮挡副本，原图保持不动。"""
+
+    _require_admin(actor, "只有学校管理员可以对公开图片进行打码")
+    reason = reason.strip()
+    if len(reason) < 4:
+        raise AppError(
+            ErrorCode.VALIDATION_FAILED,
+            "原因至少 4 个字",
+            field_errors={"reason": "原因至少 4 个字"},
+        )
+    from consultation_service import storage
+
+    if content_type not in storage.ALLOWED_MIME:
+        raise AppError(ErrorCode.UNSUPPORTED_MEDIA_TYPE, "遮挡副本只支持 jpg 与 png 图片")
+    if not content:
+        raise AppError(
+            ErrorCode.VALIDATION_FAILED,
+            "遮挡副本不能为空",
+            field_errors={"file": "遮挡副本不能为空"},
+        )
+    settings = get_settings()
+    if len(content) > settings.max_image_bytes:
+        raise AppError(
+            ErrorCode.PAYLOAD_TOO_LARGE,
+            f"单张图片不能超过 {settings.max_image_bytes // 1024 // 1024} MB",
+        )
+    consultation = _consultation_or_404(session, consultation_id, for_update=True)
+    if not _is_public(consultation):
+        raise AppError(ErrorCode.CONFLICT, "只有已办结且公开的咨询可以处理公开图片")
+    attachment = session.scalars(
+        select(models.Attachment)
+        .where(
+            models.Attachment.id == image_id,
+            models.Attachment.consultation_id == consultation_id,
+        )
+        .with_for_update()
+    ).one_or_none()
+    if attachment is None:
+        raise AppError(ErrorCode.NOT_FOUND, "图片不存在")
+    before_public_key = attachment.public_storage_key
+    public_key = storage.new_key(content_type)
+    storage.save_image(public_key, content)
+    attachment.public_storage_key = public_key
+    attachment.public_mime = content_type
+    attachment.public_size_bytes = len(content)
+    attachment.redacted_at = _now()
+    attachment.redacted_by = actor.id
+    attachment.redaction_reason = reason
+    _bump(consultation)
+    _event(
+        session,
+        consultation=consultation,
+        event_type="image_redacted",
+        actor=actor,
+        reason=reason,
+        public_body="管理员已对公开图片进行遮挡处理",
+        visibility="public",
+        payload={
+            "image_id": attachment.id,
+            "original_filename": (filename or "")[:255] or None,
+            "before_value": {"public_storage_key": before_public_key},
+            "after_value": {"public_storage_key": public_key},
+        },
+    )
+    _outbox(
+        session,
+        event_type="consultation.publication.changed.v1",
+        consultation=consultation,
+        payload={"action": "replaced", "image_id": attachment.id},
+    )
+    session.flush()
+    return {
+        "consultation_id": consultation.id,
+        "image": _admin_image_view([attachment])[0],
+        "publication_action": "replaced",
+    }
 
 
 # ---------------------------------------------------------------- 视图
@@ -804,7 +1010,9 @@ def detail_view(
             else None,
             "cancelled_at": _iso(consultation.cancelled_at),
             "events": _events(session, consultation.id, include_internal=include_internal),
-            "images": _image_view(_attachments(session, consultation.id)),
+            "images": _image_view(
+                _attachments(session, consultation.id), include_redaction=True
+            ),
             # 参与者（本人／目标单位／管理员）能看到全部评价，公开厅只展示公开评价。
             "evaluations": _evaluations(session, consultation.id, public_only=False),
             "rectifications": _rectifications(session, consultation.id),
@@ -854,6 +1062,7 @@ def public_view(
         for row in _events(session, consultation.id, include_internal=True)
         if row["visibility"] == "public" and row["public_body"]
     ]
+    attachments = _attachments(session, consultation.id)
     return {
         "id": consultation.id,
         "type": consultation.type,
@@ -865,12 +1074,13 @@ def public_view(
         "answer": consultation.final_reply,
         "closed_at": _iso(consultation.closed_at),
         "created_at": _iso(consultation.created_at),
-        "redacted": consultation.redacted_at is not None,
+        "redacted": consultation.redacted_at is not None
+        or any(row.redacted_at is not None for row in attachments),
         "faq": faq,
         "events": events,
         "evaluations": _evaluations(session, consultation.id, public_only=True),
         "contact_records": _contacts(session, consultation.id, public_only=True),
-        "images": _image_view(_attachments(session, consultation.id)),
+        "images": _image_view(attachments, public=True),
     }
 
 

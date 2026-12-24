@@ -54,6 +54,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '敏感信息提示' },
       },
       {
+        path: 'image-redaction',
+        name: 'image-redaction',
+        component: () => import('@/views/ImageRedactionView.vue'),
+        meta: { title: '图片打码' },
+      },
+      {
         path: 'messages',
         name: 'messages',
         component: () => import('@/views/MessagesView.vue'),

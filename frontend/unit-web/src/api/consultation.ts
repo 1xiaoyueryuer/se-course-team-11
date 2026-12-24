@@ -13,8 +13,22 @@ export async function fetchUnitConsultation(id: number): Promise<UnitConsultatio
   return data
 }
 
-export async function claimConsultation(id: number, key: string): Promise<UnitConsultationDetail> {
-  const { data } = await http.post<UnitConsultationDetail>(`/api/v1/consultations/${id}/claim`, {}, { headers: withIdempotencyKey(key) })
+export interface ClaimConsultationResult {
+  consultation_id: number
+  status: string
+  row_version: number
+}
+
+export async function claimConsultation(
+  id: number,
+  payload: { expected_version?: number },
+  key: string,
+): Promise<ClaimConsultationResult> {
+  const { data } = await http.post<ClaimConsultationResult>(
+    `/api/v1/consultations/${id}/claim`,
+    payload,
+    { headers: withIdempotencyKey(key) },
+  )
   return data
 }
 

@@ -20,6 +20,7 @@ const id = Number(route.params.id)
 const detail = ref<UnitConsultationDetail | null>(null)
 const loading = ref(false)
 const actionError = ref('')
+const claimSaving = ref(false)
 
 const progressVisible = ref(false)
 const progressBody = ref('')
@@ -79,9 +80,22 @@ async function loadDetail(): Promise<void> {
 }
 
 async function handleClaim(): Promise<void> {
-  if (!detail.value) return
-  try { detail.value = await claimConsultation(detail.value.id, newIdempotencyKey()); ElMessage.success('已认领') }
-  catch (error) { actionError.value = toApiError(error).message }
+  if (!detail.value || claimSaving.value) return
+  claimSaving.value = true
+  actionError.value = ''
+  try {
+    await claimConsultation(
+      detail.value.id,
+      { expected_version: detail.value.row_version },
+      newIdempotencyKey(),
+    )
+    await loadDetail()
+    ElMessage.success('已认领')
+  } catch (error) {
+    actionError.value = toApiError(error).message
+  } finally {
+    claimSaving.value = false
+  }
 }
 
 async function handleProgress(): Promise<void> {
@@ -215,7 +229,7 @@ async function handleNominate(): Promise<void> {
       </el-card>
 
       <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px">
-        <el-button v-if="canClaim" type="primary" @click="handleClaim">认领</el-button>
+        <el-button v-if="canClaim" type="primary" :loading="claimSaving" @click="handleClaim">认领</el-button>
         <template v-if="canAct">
           <el-button @click="progressVisible = true">发布进展</el-button>
           <el-button type="success" @click="replyVisible = true">最终答复</el-button>

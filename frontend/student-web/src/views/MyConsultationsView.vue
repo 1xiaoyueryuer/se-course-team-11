@@ -15,6 +15,14 @@ const STATUS_LABELS: Record<string, string> = {
   cancelled: '已取消',
 }
 
+const STATUS_OPTIONS: Array<{ value: '' | ConsultationStatus; label: string }> = [
+  { value: '', label: STATUS_LABELS[''] },
+  { value: 'pending', label: STATUS_LABELS.pending },
+  { value: 'processing', label: STATUS_LABELS.processing },
+  { value: 'closed', label: STATUS_LABELS.closed },
+  { value: 'cancelled', label: STATUS_LABELS.cancelled },
+]
+
 const TYPES: Record<string, string> = {
   consultation: '事务咨询',
   suggestion: '意见建议',
@@ -88,10 +96,10 @@ function statusTag(s: ConsultationStatus): 'info' | 'warning' | 'success' | 'dan
     <div class="toolbar">
       <el-select v-model="status" style="width: 140px" @change="search">
         <el-option
-          v-for="(label, key) in STATUS_LABELS"
-          :key="key"
-          :label="label"
-          :value="key"
+          v-for="option in STATUS_OPTIONS"
+          :key="option.value"
+          :label="option.label"
+          :value="option.value"
         />
       </el-select>
       <el-input

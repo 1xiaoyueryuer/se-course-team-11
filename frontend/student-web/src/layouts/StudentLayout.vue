@@ -12,6 +12,11 @@ const router = useRouter()
 let timer: number | undefined
 
 const displayName = computed(() => auth.user?.display_name ?? '同学')
+const avatarText = computed(() => displayName.value.slice(0, 1))
+
+function goProfile(): void {
+  void router.push({ name: 'profile' })
+}
 
 onMounted(() => {
   void messageStore.refreshUnread()
@@ -35,9 +40,10 @@ async function handleLogout(): Promise<void> {
     <el-header class="header">
       <div class="brand">校园事务咨询平台 · 学生端</div>
       <el-menu :default-active="$route.name as string" mode="horizontal" router class="menu">
+        <el-menu-item index="public" :route="{ name: 'public' }">公开大厅</el-menu-item>
+        <el-menu-item index="ai" :route="{ name: 'ai' }">智能问答</el-menu-item>
         <el-menu-item index="submit" :route="{ name: 'submit' }">发起咨询</el-menu-item>
         <el-menu-item index="mine" :route="{ name: 'mine' }">我的咨询</el-menu-item>
-        <el-menu-item index="public" :route="{ name: 'public' }">公开大厅</el-menu-item>
         <el-menu-item index="messages" :route="{ name: 'messages' }">
           <span class="message-entry">
             消息中心
@@ -50,6 +56,18 @@ async function handleLogout(): Promise<void> {
         </el-menu-item>
       </el-menu>
       <div class="account">
+        <el-avatar
+          class="avatar"
+          :size="32"
+          role="button"
+          tabindex="0"
+          title="个人中心"
+          aria-label="进入个人中心"
+          @click="goProfile"
+          @keydown.enter="goProfile"
+        >
+          {{ avatarText }}
+        </el-avatar>
         <span class="muted">{{ displayName }}</span>
         <el-button link type="primary" @click="handleLogout">退出</el-button>
       </div>
@@ -94,5 +112,13 @@ async function handleLogout(): Promise<void> {
   align-items: center;
   gap: 12px;
   white-space: nowrap;
+}
+
+.avatar {
+  cursor: pointer;
+  flex-shrink: 0;
+  background: #409eff;
+  color: #fff;
+  font-weight: 600;
 }
 </style>

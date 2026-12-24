@@ -1173,3 +1173,46 @@ def test_pagination_contract(platform: Platform, student_one: str) -> None:
 
     bad_status = get(platform, student_one, "/api/v1/me/consultations?status=bogus")
     assert bad_status.status_code == 422
+
+
+def test_seeded_staff_accounts_can_open_their_unit_workbench(platform: Platform) -> None:
+    """幂等种子账号必须已归属单位，登录后能进入本单位工作台而不是被告知“不是经办人员”。"""
+
+    unit_ids: set[int] = set()
+    for username in ("staff01", "staff02", "staff03"):
+        token = login(platform, username)
+        me = get(platform, token, "/api/v1/auth/me")
+        assert me.status_code == 200, me.text
+        assert me.json()["role"] == "staff"
+        assert me.json()["unit_id"] is not None, f"{username} 未归属单位"
+        unit_ids.add(me.json()["unit_id"])
+        workbench = get(platform, token, "/api/v1/unit/consultations?page_size=20")
+        assert workbench.status_code == 200, workbench.text
+        assert "items" in workbench.json()
+    assert len(unit_ids) == 3, "三个预置经办人员应分属三个不同的单位"
+
+
+def test_staff_without_unit_gets_specific_workbench_error(
+    platform: Platform, admin: str
+) -> None:
+    username = f"it-staff-nounit-{uuid.uuid4().hex[:8]}"
+    created = post(
+        platform,
+        admin,
+        "/api/v1/admin/users",
+        {
+            "username": username,
+            "password": STAFF_PASSWORD,
+            "display_name": "未分配单位的经办人员",
+            "role": "staff",
+            "identity_category": "工作人员",
+            "reason": "集成测试创建未分配单位的经办人员",
+        },
+    )
+    assert created.status_code == 201, created.text
+
+    token = login(platform, username, STAFF_PASSWORD)
+    response = get(platform, token, "/api/v1/unit/consultations?page_size=20")
+    assert response.status_code == 403, response.text
+    assert response.json()["code"] == "FORBIDDEN"
+    assert "尚未分配单位" in response.json()["message"]

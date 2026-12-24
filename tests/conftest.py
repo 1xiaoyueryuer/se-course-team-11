@@ -228,7 +228,8 @@ def _wait_http(url: str, *, timeout: float, process: subprocess.Popen, label: st
         if process.poll() is not None:
             raise AssertionError(f"{label} 进程提前退出（退出码 {process.returncode}）")
         try:
-            with urllib.request.urlopen(url, timeout=2) as response:
+            # 网关 /healthz 会逐个探测六个上游；Windows 上首次建连较慢，2 秒会导致测试误报。
+            with urllib.request.urlopen(url, timeout=6) as response:
                 if response.status == 200:
                     return
                 last_error = f"HTTP {response.status}"
@@ -285,12 +286,13 @@ def platform() -> Platform:
             **base_env,
             db_env: role_urls[domain],
         }
-        if domain == "directory":
-            # 目录的管理动作会用身份服务的内部投影复核管理员状态。
+        if domain in ("directory", "consultation", "analytics"):
+            # 管理员操作复核账号启用状态。
             env["IDENTITY_BASE_URL"] = f"http://127.0.0.1:{service_ports['identity']}"
+        if domain == "analytics":
+            env["CONSULTATION_BASE_URL"] = f"http://127.0.0.1:{service_ports['consultation']}"
         if domain == "consultation":
             # 咨询校验主题／单位事实、学生电话快照与工作日历，都走目标服务的内部接口。
-            env["IDENTITY_BASE_URL"] = f"http://127.0.0.1:{service_ports['identity']}"
             env["DIRECTORY_BASE_URL"] = f"http://127.0.0.1:{service_ports['directory']}"
             env["CONSULTATION_UPLOAD_DIR"] = str(LOG_DIR / "consultation-uploads")
         if domain == "ai":

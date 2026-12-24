@@ -60,10 +60,28 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '工作日历与时限' },
       },
       {
+        path: 'analytics',
+        name: 'analytics',
+        component: () => import('@/views/AnalyticsView.vue'),
+        meta: { title: '统计报表' },
+      },
+      {
         path: 'audits',
         name: 'audits',
         component: () => import('@/views/AuditsView.vue'),
         meta: { title: '变更审计' },
+      },
+      {
+        path: 'sensitive-findings',
+        name: 'sensitive-findings',
+        component: () => import('@/views/SensitiveFindingsView.vue'),
+        meta: { title: '敏感信息提示' },
+      },
+      {
+        path: 'image-redaction',
+        name: 'image-redaction',
+        component: () => import('@/views/ImageRedactionView.vue'),
+        meta: { title: '图片打码' },
       },
       {
         path: 'messages',

@@ -1,15 +1,28 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
+import { useMessageStore } from '@/stores/messages'
 
 const auth = useAuthStore()
+const messageStore = useMessageStore()
 const router = useRouter()
+let timer: number | undefined
 const displayName = computed(() => auth.user?.display_name ?? '经办人')
+
+onMounted(() => {
+  void messageStore.refreshUnread()
+  timer = window.setInterval(() => void messageStore.refreshUnread(), 30000)
+})
+
+onUnmounted(() => {
+  if (timer !== undefined) window.clearInterval(timer)
+})
 
 async function handleLogout(): Promise<void> {
   await auth.logout()
+  messageStore.reset()
   ElMessage.success('已退出登录')
   await router.replace({ name: 'login' })
 }
@@ -19,6 +32,19 @@ async function handleLogout(): Promise<void> {
   <el-container class="layout">
     <el-header class="header">
       <div class="brand">校园事务咨询平台 · 单位端</div>
+      <el-menu :default-active="$route.name as string" mode="horizontal" router class="menu">
+        <el-menu-item index="workbench" :route="{ name: 'workbench' }">工作台</el-menu-item>
+        <el-menu-item index="messages" :route="{ name: 'messages' }">
+          <span class="message-entry">
+            消息中心
+            <el-badge
+              :value="messageStore.unread"
+              :hidden="messageStore.unread === 0 || messageStore.loadError"
+              :max="99"
+            />
+          </span>
+        </el-menu-item>
+      </el-menu>
       <div class="account">
         <span class="muted">{{ displayName }}｜{{ auth.user?.unit_name ?? '-' }}</span>
         <el-button link type="primary" @click="handleLogout">退出</el-button>
@@ -33,6 +59,8 @@ async function handleLogout(): Promise<void> {
 <style scoped>
 .layout { min-height: 100vh; }
 .header { display: flex; align-items: center; gap: 24px; background: #fff; border-bottom: 1px solid #e4e7ed; }
-.brand { font-weight: 600; white-space: nowrap; flex: 1; }
+.brand { font-weight: 600; white-space: nowrap; }
+.menu { flex: 1; border-bottom: none; }
+.message-entry { display: inline-flex; align-items: center; gap: 6px; }
 .account { display: flex; align-items: center; gap: 12px; white-space: nowrap; }
 </style>

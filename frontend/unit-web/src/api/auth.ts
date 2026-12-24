@@ -5,6 +5,13 @@ export async function login(username: string, password: string): Promise<LoginRe
   const { data } = await http.post<LoginResponse>('/api/v1/auth/login', { username, password })
   return data
 }
+export async function exchangeHandoff(code: string): Promise<LoginResponse> {
+  const { data } = await http.post<LoginResponse>('/api/v1/auth/handoff/exchange', {
+    code,
+    target_role: 'staff',
+  })
+  return data
+}
 export async function fetchMe(): Promise<SelfUser> {
   const { data } = await http.get<SelfUser>('/api/v1/auth/me')
   return data

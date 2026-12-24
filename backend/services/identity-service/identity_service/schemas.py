@@ -5,7 +5,7 @@
 """
 
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
@@ -40,6 +40,25 @@ class RefreshRequest(BaseModel):
 
 class LogoutRequest(RefreshRequest):
     pass
+
+
+Role = Literal["student", "staff", "admin"]
+
+
+class HandoffCreateRequest(BaseModel):
+    """统一门户声明要进入的工作台角色，服务端必须与当前用户角色一致。"""
+
+    target_role: Role
+
+
+class HandoffExchangeRequest(BaseModel):
+    code: Annotated[str, Field(min_length=20, max_length=128)]
+    target_role: Role
+
+
+class HandoffOut(BaseModel):
+    code: str
+    expires_in: int
 
 
 class ReasonRequest(BaseModel):
@@ -157,6 +176,11 @@ class ProjectionOut(BaseModel):
     unit_code: str | None
     unit_name: str | None
     has_phone: bool
+
+
+class ProjectionListOut(BaseModel):
+    items: list[ProjectionOut]
+    count: int
 
 
 class PhoneOut(BaseModel):

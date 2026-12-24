@@ -9,9 +9,14 @@ from fastapi import APIRouter
 
 from identity_service import service
 from identity_service.deps import InternalDep, SessionDep
-from identity_service.schemas import PhoneOut, ProjectionOut
+from identity_service.schemas import PhoneOut, ProjectionListOut, ProjectionOut
 
 router = APIRouter(prefix="/internal/users", tags=["internal"])
+
+
+@router.get("/admins", response_model=ProjectionListOut, summary="启用管理员最小投影列表")
+def active_admins(session: SessionDep, _: InternalDep) -> ProjectionListOut:
+    return service.active_admins(session)
 
 
 @router.get("/{user_id}/projection", response_model=ProjectionOut, summary="最小用户投影")

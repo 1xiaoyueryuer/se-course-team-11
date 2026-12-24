@@ -136,6 +136,7 @@ def publish_progress(
     payload: ProgressRequest,
     session: SessionDep,
     actor: CurrentUserDep,
+    directory: DirectoryDep,
     key: IdempotencyKey,
 ) -> JSONResponse:
     return write_json(
@@ -145,7 +146,11 @@ def publish_progress(
         key=key,
         payload=payload,
         action=lambda: service.publish_progress(
-            session, actor=actor, consultation_id=consultation_id, payload=payload
+            session,
+            actor=actor,
+            consultation_id=consultation_id,
+            payload=payload,
+            directory=directory,
         ),
     )
 
@@ -176,6 +181,7 @@ def withdraw_reply(
     payload: WithdrawReplyRequest,
     session: SessionDep,
     actor: CurrentUserDep,
+    directory: DirectoryDep,
     key: IdempotencyKey,
 ) -> JSONResponse:
     return write_json(
@@ -185,7 +191,11 @@ def withdraw_reply(
         key=key,
         payload=payload,
         action=lambda: service.withdraw_reply(
-            session, actor=actor, consultation_id=consultation_id, payload=payload
+            session,
+            actor=actor,
+            consultation_id=consultation_id,
+            payload=payload,
+            directory=directory,
         ),
     )
 

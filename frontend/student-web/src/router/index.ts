@@ -9,8 +9,14 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/login',
     name: 'login',
-    component: () => import('@/views/LoginView.vue'),
-    meta: { public: true, title: '学生登录' },
+    component: () => import('@/views/LoginRedirectView.vue'),
+    meta: { public: true, title: '统一登录' },
+  },
+  {
+    path: '/auth/callback',
+    name: 'auth-callback',
+    component: () => import('@/views/AuthCallbackView.vue'),
+    meta: { public: true, title: '正在进入学生端' },
   },
   {
     path: '/',
@@ -59,6 +65,12 @@ const routes: RouteRecordRaw[] = [
         component: () => import('@/views/SourcesView.vue'),
         meta: { title: '来源浏览' },
       },
+      {
+        path: 'messages',
+        name: 'messages',
+        component: () => import('@/views/MessagesView.vue'),
+        meta: { title: '消息中心' },
+      },
     ],
   },
   {
@@ -81,7 +93,7 @@ const router = createRouter({
 })
 
 router.beforeEach(async (to) => {
-  document.title = to.meta.title ? `${String(to.meta.title)}｜学生端` : '学生端'
+  document.title = to.meta.title ? `${String(to.meta.title)}｜校园事务通` : '校园事务通'
   if (to.meta.public) {
     return true
   }

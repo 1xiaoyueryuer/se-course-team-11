@@ -4,6 +4,7 @@
 因此这里只声明写请求的字段与约束。
 """
 
+from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -118,6 +119,13 @@ class AdminAssignRequest(Request):
     target_user_id: int = Field(gt=0)
     reason: Reason
     expected_version: int | None = Field(default=None, ge=1)
+
+
+class AutoSupervisionRequest(Request):
+    consultation_id: int = Field(gt=0)
+    stage_no: int = Field(ge=0)
+    rule_version: int = Field(ge=1)
+    at: datetime | None = None
 
 
 class AdminDirectUpdateRequest(Request):

@@ -62,14 +62,14 @@ SEED_USERS: tuple[dict, ...] = (
         "display_name": "学生三号",
         "role": "student",
         "student_no": "20260003",
-        "identity_category": "研究生",
+        "identity_category": "硕士研究生",
     },
     {
         "username": "student04",
         "display_name": "学生四号",
         "role": "student",
         "student_no": "20260004",
-        "identity_category": "本科生",
+        "identity_category": "博士研究生",
     },
     {
         "username": "staff01",

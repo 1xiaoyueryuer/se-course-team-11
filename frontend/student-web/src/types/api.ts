@@ -159,3 +159,20 @@ export interface ImageUploadResult {
   image_id: number
   url: string | null
 }
+
+export interface AiCitation {
+  consultation_id: number
+  question: string
+  answer: string
+  unit_name: string | null
+  topic_name: string | null
+  closed_at: string | null
+}
+
+export interface AiChatResponse {
+  mode: 'simple_retrieval' | 'no_basis' | string
+  ai_generated: boolean
+  answer: string
+  citations: AiCitation[]
+  notice: string
+}

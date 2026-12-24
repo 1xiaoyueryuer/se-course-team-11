@@ -24,6 +24,7 @@ from identity_service.schemas import (
     AdminUserDetailOut,
     AdminUserOut,
     PhoneOut,
+    ProfileUpdateRequest,
     ProjectionOut,
     ProjectionListOut,
     SelfUserOut,
@@ -49,6 +50,7 @@ AUDIT_UPDATE = "update_user"
 AUDIT_ENABLE = "enable_user"
 AUDIT_DISABLE = "disable_user"
 AUDIT_RESET_PASSWORD = "reset_password"
+AUDIT_UPDATE_PROFILE = "update_profile"
 # 审计记录的前后值只包含这些安全字段（电话另按遮挡值写入）。
 AUDIT_FIELDS = (
     "display_name",
@@ -562,6 +564,32 @@ def checked_current_user(session: Session, *, current: CurrentUser) -> User:
         raise AppError(ErrorCode.ACCOUNT_DISABLED)
     if user.token_version != current.token_version:
         raise AppError(ErrorCode.UNAUTHENTICATED, "登录状态已失效，请重新登录")
+    return user
+
+
+def update_self_profile(
+    session: Session, *, current: CurrentUser, payload: ProfileUpdateRequest
+) -> User:
+    """学生在个人中心修改本人身份类别；写审计，不改变令牌版本。"""
+
+    user = checked_current_user(session, current=current)
+    if user.role != "student":
+        raise AppError(ErrorCode.FORBIDDEN_ROLE)
+    if user.identity_category != payload.identity_category:
+        before = safe_snapshot(user)
+        user.identity_category = payload.identity_category
+        user.updated_by = user.id
+        _write_audit(
+            session,
+            actor_id=user.id,
+            target_id=user.id,
+            action=AUDIT_UPDATE_PROFILE,
+            reason="本人修改身份类别",
+            before=before,
+            after=safe_snapshot(user),
+        )
+        session.flush()
+        session.refresh(user)
     return user
 
 

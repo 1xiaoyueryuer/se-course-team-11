@@ -338,8 +338,12 @@ async function handleEdit(): Promise<void> {
       <el-card v-if="rectVisible" shadow="never" style="margin-bottom: 16px">
         <template #header>提交整改说明</template>
         <el-input v-model="rectDesc" type="textarea" :rows="3" maxlength="500" show-word-limit placeholder="说明还需要整改的事项" />
-        <el-button style="margin-top: 12px" type="primary" :loading="rectSaving" @click="handleRectification">提交</el-button>
-        <el-button @click="rectVisible = false">取消</el-button>
+        <div class="form-action-row" style="margin-top: 12px">
+          <div class="form-action-buttons">
+            <el-button type="primary" :loading="rectSaving" @click="handleRectification">提交</el-button>
+            <el-button @click="rectVisible = false">取消</el-button>
+          </div>
+        </div>
       </el-card>
 
       <el-card v-if="canAddMessage" shadow="never" style="margin-bottom: 16px">

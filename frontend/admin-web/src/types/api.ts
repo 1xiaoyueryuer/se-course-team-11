@@ -142,8 +142,6 @@ export interface DirectoryAudit {
 export interface SensitiveMatch {
   type: string
   label: string
-  start: number
-  end: number
   snippet: string
 }
 
@@ -174,5 +172,6 @@ export interface SensitiveFinding {
   created_at: string
   public_text: string
   original_text: string
+  suggested_redacted_text: string
   consultation: SensitiveFindingConsultation | null
 }

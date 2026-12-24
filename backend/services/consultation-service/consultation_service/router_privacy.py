@@ -14,6 +14,7 @@ from consultation_service.deps import AdminActorDep, CurrentUserDep, PageQuery, 
 from consultation_service.schemas import (
     PrivacyDecisionRequest,
     PrivacyRequestCreate,
+    SensitivePublicTextRequest,
     SensitiveReasonRequest,
     SensitiveRedactRequest,
 )
@@ -105,6 +106,29 @@ def redact_sensitive_finding(
         key=key,
         payload=payload,
         action=lambda: service.redact_sensitive_finding(
+            session, actor=actor, finding_id=finding_id, payload=payload
+        ),
+    )
+
+
+@router.patch(
+    "/admin/sensitive-findings/{finding_id}/public-text",
+    summary="管理员再次修改当前公开文本",
+)
+def update_sensitive_finding_public_text(
+    finding_id: int,
+    payload: SensitivePublicTextRequest,
+    session: SessionDep,
+    actor: AdminActorDep,
+    key: IdempotencyKey,
+) -> JSONResponse:
+    return write_json(
+        session=session,
+        scope="sensitive.public_text",
+        actor_id=actor.id,
+        key=key,
+        payload=payload,
+        action=lambda: service.update_sensitive_finding_public_text(
             session, actor=actor, finding_id=finding_id, payload=payload
         ),
     )

@@ -181,3 +181,10 @@ class SensitiveReasonRequest(Request):
     """管理员转受限或忽略提示时填写原因。"""
 
     reason: Reason
+
+
+class SensitivePublicTextRequest(Request):
+    """确认打码后再次修改当前公开文本。"""
+
+    public_text: str = Field(min_length=1, max_length=2000)
+    reason: Reason

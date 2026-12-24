@@ -32,6 +32,19 @@ export async function redactSensitiveFinding(
   return data
 }
 
+export async function updateSensitivePublicText(
+  id: number,
+  publicText: string,
+  reason: string,
+): Promise<SensitiveDecisionResult> {
+  const { data } = await http.patch<SensitiveDecisionResult>(
+    `/api/v1/admin/sensitive-findings/${id}/public-text`,
+    { public_text: publicText, reason },
+    { headers: withIdempotencyKey(newIdempotencyKey()) },
+  )
+  return data
+}
+
 export async function restrictSensitiveFinding(
   id: number,
   reason: string,

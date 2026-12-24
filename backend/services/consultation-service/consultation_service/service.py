@@ -276,6 +276,27 @@ def _finding_source_texts(
     return _event_texts(event, label)
 
 
+def _suggest_redacted_text(public_text: str, matches: list[dict[str, Any]]) -> str:
+    """根据命中区间把敏感片段替换为遮挡后的片段，供管理员确认打码时编辑。"""
+
+    if not public_text or not matches:
+        return public_text
+    spans: list[tuple[int, int, str]] = []
+    for match in matches:
+        try:
+            start = int(match["start"])
+            end = int(match["end"])
+            snippet = str(match["snippet"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if 0 <= start < end <= len(public_text):
+            spans.append((start, end, snippet))
+    text = public_text
+    for start, end, snippet in sorted(spans, key=lambda item: item[0], reverse=True):
+        text = text[:start] + snippet + text[end:]
+    return text
+
+
 def _finding_view(session: Session, row: models.SensitiveFinding) -> dict[str, Any]:
     consultation = session.get(models.Consultation, row.consultation_id)
     source_label = "内容"
@@ -283,6 +304,7 @@ def _finding_view(session: Session, row: models.SensitiveFinding) -> dict[str, A
     original_text = ""
     if consultation is not None:
         source_label, public_text, original_text = _finding_source_texts(session, consultation, row)
+    matches = row.matches or []
     data: dict[str, Any] = {
         "id": row.id,
         "consultation_id": row.consultation_id,
@@ -290,7 +312,15 @@ def _finding_view(session: Session, row: models.SensitiveFinding) -> dict[str, A
         "source_id": row.source_id,
         "source_label": source_label,
         "source_version": row.source_version,
-        "matches": row.matches or [],
+        # 位置与原始匹配值只留在库内用于生成建议文本；对外只返回类型与遮挡片段。
+        "matches": [
+            {
+                "type": match.get("type"),
+                "label": match.get("label"),
+                "snippet": match.get("snippet"),
+            }
+            for match in matches
+        ],
         "status": row.status,
         "resolution_action": row.resolution_action,
         "resolution_reason": row.resolution_reason,
@@ -299,6 +329,7 @@ def _finding_view(session: Session, row: models.SensitiveFinding) -> dict[str, A
         "created_at": _iso(row.created_at),
         "public_text": public_text,
         "original_text": original_text,
+        "suggested_redacted_text": _suggest_redacted_text(public_text, matches),
         "consultation": None,
     }
     if consultation is not None:
@@ -2437,20 +2468,20 @@ def list_sensitive_findings(
     return build_page([_finding_view(session, row) for row in rows], params, total)
 
 
-def redact_sensitive_finding(
-    session: Session, *, actor: CurrentUser, finding_id: int, payload
-) -> dict[str, Any]:
-    """管理员人工确认打码：只替换对应公开版本，保留内部原文与前后值。"""
+def _apply_finding_public_text(
+    session: Session,
+    consultation: models.Consultation,
+    row: models.SensitiveFinding,
+    new_text: str,
+) -> str:
+    """把新的公开文本写回提示对应的公开版本，返回修改前公开文本；内部原文不动。"""
 
-    _require_admin(actor, "只有学校管理员可以确认打码")
-    row = _finding_for_update(session, finding_id)
-    consultation = _consultation_or_404(session, row.consultation_id, for_update=True)
-    before_text = ""
     if row.source_type == "public_content":
-        before_text = consultation.public_content or ""
-        consultation.public_content = payload.redacted_content
+        before = consultation.public_content or ""
+        consultation.public_content = new_text
         consultation.redacted_at = _now()
-    elif row.source_type == "timeline_event":
+        return before
+    if row.source_type == "timeline_event":
         event = (
             session.scalars(
                 select(models.TimelineEvent)
@@ -2465,38 +2496,51 @@ def redact_sensitive_finding(
         )
         if event is None:
             raise AppError(ErrorCode.CONFLICT, "提示对应的公开内容已不存在")
-        before_text = event.public_body or ""
-        event.public_body = payload.redacted_content
-    else:  # final_reply
-        if not consultation.final_reply:
-            raise AppError(ErrorCode.CONFLICT, "提示对应的最终答复已不存在")
-        before_text = consultation.final_reply
-        event = (
-            session.scalars(
-                select(models.TimelineEvent)
-                .where(
-                    models.TimelineEvent.id == row.source_id,
-                    models.TimelineEvent.consultation_id == consultation.id,
-                )
-                .with_for_update()
-            ).one_or_none()
-            if row.source_id is not None
-            else None
-        )
-        if event is None:
-            event = session.scalars(
-                select(models.TimelineEvent)
-                .where(
-                    models.TimelineEvent.consultation_id == consultation.id,
-                    models.TimelineEvent.event_type == "final_reply",
-                )
-                .order_by(models.TimelineEvent.id.desc())
-                .with_for_update()
-            ).first()
-        consultation.final_reply = payload.redacted_content
-        consultation.redacted_at = _now()
-        if event is not None:
-            event.public_body = payload.redacted_content
+        before = event.public_body or ""
+        event.public_body = new_text
+        return before
+    # final_reply：同时更新咨询最终答复与对应公开事件，原始答复保留在事件 body 中。
+    if not consultation.final_reply:
+        raise AppError(ErrorCode.CONFLICT, "提示对应的最终答复已不存在")
+    before = consultation.final_reply
+    event = (
+        session.scalars(
+            select(models.TimelineEvent)
+            .where(
+                models.TimelineEvent.id == row.source_id,
+                models.TimelineEvent.consultation_id == consultation.id,
+            )
+            .with_for_update()
+        ).one_or_none()
+        if row.source_id is not None
+        else None
+    )
+    if event is None:
+        event = session.scalars(
+            select(models.TimelineEvent)
+            .where(
+                models.TimelineEvent.consultation_id == consultation.id,
+                models.TimelineEvent.event_type == "final_reply",
+            )
+            .order_by(models.TimelineEvent.id.desc())
+            .with_for_update()
+        ).first()
+    consultation.final_reply = new_text
+    consultation.redacted_at = _now()
+    if event is not None:
+        event.public_body = new_text
+    return before
+
+
+def redact_sensitive_finding(
+    session: Session, *, actor: CurrentUser, finding_id: int, payload
+) -> dict[str, Any]:
+    """管理员人工确认打码：只替换对应公开版本，保留内部原文与前后值。"""
+
+    _require_admin(actor, "只有学校管理员可以确认打码")
+    row = _finding_for_update(session, finding_id)
+    consultation = _consultation_or_404(session, row.consultation_id, for_update=True)
+    before_text = _apply_finding_public_text(session, consultation, row, payload.redacted_content)
 
     row.status = "resolved"
     row.resolution_action = "redact"
@@ -2518,6 +2562,61 @@ def redact_sensitive_finding(
             "source_id": row.source_id,
             "before_value": {"public_text": before_text},
             "after_value": {"public_text": payload.redacted_content},
+        },
+    )
+    _outbox(
+        session,
+        event_type="consultation.publication.changed.v1",
+        consultation=consultation,
+        payload={
+            "action": "replaced",
+            "finding_id": row.id,
+            "source_type": row.source_type,
+            "source_id": row.source_id,
+        },
+    )
+    session.flush()
+    return {"finding": _finding_view(session, row), "publication_action": "replaced"}
+
+
+def update_sensitive_finding_public_text(
+    session: Session, *, actor: CurrentUser, finding_id: int, payload
+) -> dict[str, Any]:
+    """确认处理后再次修改当前公开文本；内部原文不动，并保留前后值与原因。"""
+
+    _require_admin(actor, "只有学校管理员可以修改公开文本")
+    row = session.scalars(
+        select(models.SensitiveFinding)
+        .where(models.SensitiveFinding.id == finding_id)
+        .with_for_update()
+    ).one_or_none()
+    if row is None:
+        raise AppError(ErrorCode.NOT_FOUND, "敏感信息提示不存在")
+    if row.status == "superseded":
+        raise AppError(ErrorCode.CONFLICT, "该提示已失效，不能修改对应公开文本")
+    consultation = _consultation_or_404(session, row.consultation_id, for_update=True)
+    before_text = _apply_finding_public_text(session, consultation, row, payload.public_text)
+    if row.status in ("pending", "ignored"):
+        row.status = "resolved"
+        row.resolution_action = "redact"
+        row.resolved_by = actor.id
+        row.resolved_at = _now()
+        row.resolution_reason = payload.reason
+    _bump(consultation)
+    _event(
+        session,
+        consultation=consultation,
+        event_type="privacy_decided",
+        actor=actor,
+        reason=payload.reason,
+        public_body="管理员已修改公开内容",
+        payload={
+            "finding_id": row.id,
+            "action": "edit_public_text",
+            "source_type": row.source_type,
+            "source_id": row.source_id,
+            "before_value": {"public_text": before_text},
+            "after_value": {"public_text": payload.public_text},
         },
     )
     _outbox(

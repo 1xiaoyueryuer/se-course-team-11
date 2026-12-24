@@ -146,7 +146,10 @@ def test_detection_creates_admin_prompt_and_redact_updates_public_version(
         "email",
     }
     assert "139****5678" in {match["snippet"] for match in finding["matches"]}
+    assert all("start" not in match and "end" not in match for match in finding["matches"])
     assert PHONE in finding["original_text"]
+    assert PHONE not in finding["suggested_redacted_text"]
+    assert "****" in finding["suggested_redacted_text"]
     # 自动识别不修改正文，也不阻断提交。
     owner_detail = get(platform, student, f"/api/v1/me/consultations/{consultation_id}").json()
     assert owner_detail["content"] == original
@@ -196,6 +199,23 @@ def test_detection_creates_admin_prompt_and_redact_updates_public_version(
     owner_detail = get(platform, student, f"/api/v1/me/consultations/{consultation_id}").json()
     assert owner_detail["content"] == original
     assert owner_detail["public_content"] == redacted_text
+
+    # 确认打码后仍可再次修改当前公开文本，原文继续保留。
+    edited_public = "宿舍空调不制冷，请联系后勤安排检修（已再次修改）。"
+    revised = patch(
+        platform,
+        admin,
+        f"/api/v1/admin/sensitive-findings/{findings[0]['id']}/public-text",
+        {"public_text": edited_public, "reason": "再次调整公开表述"},
+    )
+    assert revised.status_code == 200, revised.text
+    assert revised.json()["finding"]["status"] == "resolved"
+    assert revised.json()["publication_action"] == "replaced"
+    public_detail = get(platform, student, f"/api/v1/public/consultations/{consultation_id}").json()
+    assert public_detail["question"] == edited_public
+    owner_detail = get(platform, student, f"/api/v1/me/consultations/{consultation_id}").json()
+    assert owner_detail["content"] == original
+    assert owner_detail["public_content"] == edited_public
 
 
 def test_progress_and_final_reply_actions_redact_ignore_restrict(

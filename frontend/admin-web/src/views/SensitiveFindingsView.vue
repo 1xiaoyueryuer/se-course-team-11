@@ -8,6 +8,7 @@ import {
   listSensitiveFindings,
   redactSensitiveFinding,
   restrictSensitiveFinding,
+  updateSensitivePublicText,
 } from '@/api/privacy'
 import type { SensitiveFinding } from '@/types/api'
 import { formatDateTime, REASON_MIN_LENGTH } from '@/utils/prompt'
@@ -49,6 +50,14 @@ const reasonDialog = reactive({
   saving: false,
 })
 
+const editDialog = reactive({
+  visible: false,
+  finding: null as SensitiveFinding | null,
+  content: '',
+  reason: '',
+  saving: false,
+})
+
 async function load(): Promise<void> {
   loading.value = true
   try {
@@ -78,9 +87,17 @@ function openDetail(row: SensitiveFinding): void {
 
 function openRedact(row: SensitiveFinding): void {
   redactDialog.finding = row
-  redactDialog.content = row.public_text || row.original_text || ''
+  redactDialog.content = row.suggested_redacted_text || row.public_text || row.original_text || ''
   redactDialog.reason = ''
   redactDialog.visible = true
+  detailVisible.value = false
+}
+
+function openEdit(row: SensitiveFinding): void {
+  editDialog.finding = row
+  editDialog.content = row.public_text || ''
+  editDialog.reason = ''
+  editDialog.visible = true
   detailVisible.value = false
 }
 
@@ -116,6 +133,33 @@ async function submitRedact(): Promise<void> {
     ElMessage.error(toApiError(error).message)
   } finally {
     redactDialog.saving = false
+  }
+}
+
+async function submitEdit(): Promise<void> {
+  if (!editDialog.finding) return
+  if (!editDialog.content.trim()) {
+    ElMessage.warning('请填写公开文本')
+    return
+  }
+  if (editDialog.reason.trim().length < REASON_MIN_LENGTH) {
+    ElMessage.warning(`原因至少 ${REASON_MIN_LENGTH} 个字`)
+    return
+  }
+  editDialog.saving = true
+  try {
+    await updateSensitivePublicText(
+      editDialog.finding.id,
+      editDialog.content.trim(),
+      editDialog.reason.trim(),
+    )
+    ElMessage.success('公开文本已更新')
+    editDialog.visible = false
+    await load()
+  } catch (error) {
+    ElMessage.error(toApiError(error).message)
+  } finally {
+    editDialog.saving = false
   }
 }
 
@@ -179,7 +223,7 @@ onMounted(load)
       <el-table-column prop="source_label" label="来源" width="100" />
       <el-table-column label="疑似敏感信息" min-width="250">
         <template #default="{ row }: { row: SensitiveFinding }">
-          <div v-for="match in row.matches" :key="`${row.id}-${match.type}-${match.start}`" class="match-line">
+          <div v-for="(match, index) in row.matches" :key="`${row.id}-${match.type}-${index}`" class="match-line">
             <el-tag size="small" type="danger">{{ match.label }}</el-tag>
             <span>{{ match.snippet }}</span>
           </div>
@@ -197,7 +241,7 @@ onMounted(load)
           {{ formatDateTime(row.created_at) }}
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="250">
+      <el-table-column label="操作" width="300">
         <template #default="{ row }: { row: SensitiveFinding }">
           <el-button link type="primary" @click="openDetail(row)">详情</el-button>
           <template v-if="row.status === 'pending'">
@@ -205,9 +249,13 @@ onMounted(load)
             <el-button link type="warning" @click="openReason(row, 'restrict')">转受限</el-button>
             <el-button link @click="openReason(row, 'ignore')">忽略</el-button>
           </template>
-          <span v-else-if="row.resolution_action" class="muted">
-            {{ ACTION_LABELS[row.resolution_action] ?? row.resolution_action }}
-          </span>
+          <template v-else-if="row.status !== 'superseded'">
+            <el-button link type="primary" @click="openEdit(row)">修改公开文本</el-button>
+            <span v-if="row.resolution_action" class="muted">
+              {{ ACTION_LABELS[row.resolution_action] ?? row.resolution_action }}
+            </span>
+          </template>
+          <span v-else class="muted">已失效</span>
         </template>
       </el-table-column>
     </el-table>
@@ -249,10 +297,9 @@ onMounted(load)
 
         <h4>疑似命中</h4>
         <div class="match-list">
-          <div v-for="match in detail.matches" :key="`${match.type}-${match.start}`" class="match-line">
+          <div v-for="match in detail.matches" :key="`${match.type}-${match.snippet}`" class="match-line">
             <el-tag type="danger">{{ match.label }}</el-tag>
             <span>{{ match.snippet }}</span>
-            <span class="muted">（位置 {{ match.start + 1 }}—{{ match.end }}）</span>
           </div>
         </div>
 
@@ -270,13 +317,20 @@ onMounted(load)
           <el-button type="warning" @click="openReason(detail, 'restrict')">转受限可见</el-button>
           <el-button @click="openReason(detail, 'ignore')">忽略</el-button>
         </template>
+        <el-button
+          v-else-if="detail && detail.status !== 'superseded'"
+          type="primary"
+          @click="openEdit(detail)"
+        >
+          修改公开文本
+        </el-button>
         <el-button @click="detailVisible = false">关闭</el-button>
       </template>
     </el-dialog>
 
     <el-dialog v-model="redactDialog.visible" title="确认打码" width="620px">
       <p class="muted">
-        只替换当前公开版本，内部原文保持不变；会记录操作者、原因、前后值，并发布公开版本变更事件。
+        系统已按疑似片段生成打码建议文本，可直接修改；只替换当前公开版本，内部原文保持不变，并记录操作者、原因、前后值。
       </p>
       <el-form label-position="top">
         <el-form-item label="遮挡后的公开文本" required>
@@ -289,6 +343,24 @@ onMounted(load)
       <template #footer>
         <el-button @click="redactDialog.visible = false">取消</el-button>
         <el-button type="danger" :loading="redactDialog.saving" @click="submitRedact">确认打码</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="editDialog.visible" title="修改当前公开文本" width="620px">
+      <p class="muted">
+        用于确认打码或忽略后再次调整公开文本；内部原文不变，并记录操作者、原因、前后值。
+      </p>
+      <el-form label-position="top">
+        <el-form-item label="当前公开文本" required>
+          <el-input v-model="editDialog.content" type="textarea" :rows="5" maxlength="2000" show-word-limit />
+        </el-form-item>
+        <el-form-item label="原因" required>
+          <el-input v-model="editDialog.reason" placeholder="至少 4 个字" maxlength="200" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="editDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="editDialog.saving" @click="submitEdit">保存公开文本</el-button>
       </template>
     </el-dialog>
 

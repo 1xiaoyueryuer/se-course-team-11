@@ -37,7 +37,8 @@ export const tokenStore = {
 
 export const http: AxiosInstance = axios.create({
   baseURL: import.meta.env.VITE_API_BASE_URL ?? '',
-  timeout: 20000,
+  // 问答要走向量召回 + 相关性审核 + 生成，串联多次模型调用，20s 偏短；放宽到 120s。
+  timeout: 120000,
 })
 
 http.interceptors.request.use((config) => {

@@ -71,7 +71,9 @@ HOP_BY_HOP_HEADERS = frozenset(
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(extra="ignore", case_sensitive=False)
+    model_config = SettingsConfigDict(
+        extra="ignore", case_sensitive=False, env_file=".env", env_file_encoding="utf-8"
+    )
 
     identity_base_url: str = Field(default="http://127.0.0.1:8001", validation_alias="IDENTITY_BASE_URL")
     directory_base_url: str = Field(default="http://127.0.0.1:8002", validation_alias="DIRECTORY_BASE_URL")

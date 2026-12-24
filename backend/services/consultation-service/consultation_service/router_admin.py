@@ -39,7 +39,7 @@ def list_admin_consultations(
     )
 
 
-@router.get("/admin/consultations/{consultation_id}", summary="管理员查看单条咨询完整详情")
+@router.get("/admin/consultations/{consultation_id:int}", summary="管理员查看单条咨询完整详情")
 def admin_consultation_detail(
     consultation_id: int,
     session: SessionDep,

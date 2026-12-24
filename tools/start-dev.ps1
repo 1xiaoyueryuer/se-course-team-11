@@ -64,16 +64,25 @@ function Start-BackendService($svc) {
     Copy-Item $envExample $envFile
     Write-Host ("  {0}：已自动从 .env.example 创建 .env（请按需修改 API Key 等敏感值）" -f $svc.Name) -ForegroundColor Yellow
   }
-  $args = @('run', '--project', $svc.Project, 'uvicorn', $svc.App, '--host', '127.0.0.1', '--port', $svc.Port)
+  $args = @('run', '--project', $proj, 'uvicorn', $svc.App, '--host', '127.0.0.1', '--port', $svc.Port)
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = 'uv'
   $psi.Arguments = ($args -join ' ')
-  $psi.WorkingDirectory = $Backend
+  $psi.WorkingDirectory = $proj
   $psi.UseShellExecute = $false
   $psi.RedirectStandardOutput = $true
   $psi.RedirectStandardError = $true
   $psi.CreateNoWindow = $false
   $p = [System.Diagnostics.Process]::Start($psi)
+  # 把 stdout/stderr 异步写入日志文件
+  $evtOut = Register-ObjectEvent -InputObject $p -EventName OutputDataReceived -Action {
+    param($sender, $e); if ($e.Data) { Add-Content -Path $Event.MessageData -Value $e.Data }
+  } -MessageData $log
+  $p.BeginOutputReadLine()
+  $evtErr = Register-ObjectEvent -InputObject $p -EventName ErrorDataReceived -Action {
+    param($sender, $e); if ($e.Data) { Add-Content -Path $Event.MessageData -Value $e.Data }
+  } -MessageData $log
+  $p.BeginErrorReadLine()
   # 记录 PID 供 stop 使用
   Set-Content -Path (Join-Path $LogDir ($svc.Name + '.pid')) -Value $p.Id
   Start-Sleep -Milliseconds 400

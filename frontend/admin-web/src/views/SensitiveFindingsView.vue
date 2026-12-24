@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useRoute } from 'vue-router'
 
@@ -12,11 +12,24 @@ import {
   updateSensitivePublicText,
 } from '@/api/privacy'
 import ImageRedactionView from '@/views/ImageRedactionView.vue'
+import PrivacyRequestsView from '@/views/PrivacyRequestsView.vue'
 import type { SensitiveFinding } from '@/types/api'
 import { formatDateTime, REASON_MIN_LENGTH } from '@/utils/prompt'
 
 const route = useRoute()
-const activeTab = ref(route.query.tab === 'image' ? 'image' : 'text')
+
+function tabFromQuery(): string {
+  const tab = route.query.tab
+  return tab === 'image' || tab === 'privacy' ? tab : 'text'
+}
+
+const activeTab = ref(tabFromQuery())
+watch(
+  () => route.query.tab,
+  () => {
+    activeTab.value = tabFromQuery()
+  },
+)
 
 const STATUS_LABELS: Record<string, string> = {
   pending: '待确认',
@@ -280,6 +293,9 @@ onMounted(load)
       </el-tab-pane>
       <el-tab-pane label="图片打码" name="image">
         <ImageRedactionView />
+      </el-tab-pane>
+      <el-tab-pane label="隐私申请" name="privacy">
+        <PrivacyRequestsView />
       </el-tab-pane>
     </el-tabs>
 

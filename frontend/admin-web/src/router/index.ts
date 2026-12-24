@@ -82,6 +82,10 @@ const routes: RouteRecordRaw[] = [
         redirect: { name: 'sensitive-findings', query: { tab: 'image' } },
       },
       {
+        path: 'privacy-requests',
+        redirect: { name: 'sensitive-findings', query: { tab: 'privacy' } },
+      },
+      {
         path: 'messages',
         name: 'messages',
         component: () => import('@/views/MessagesView.vue'),

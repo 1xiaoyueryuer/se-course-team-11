@@ -1,7 +1,7 @@
 """通知与督办服务应用入口。
 
-M1 只提供统一契约（错误信封、``request_id``、CORS）与 ``/healthz``；
-F0x 的业务路由按功能方案在本服务内加入。
+除统一契约与 ``/healthz`` 外：消息中心 API、超时扫描与自动督办 worker、consultation outbox
+消费 worker。后台循环只在 ``NOTIFICATION_WORKER_ENABLED`` 为真时启动，不阻塞业务请求。
 """
 
 from contextlib import asynccontextmanager
@@ -10,16 +10,30 @@ from fastapi import FastAPI
 
 from notification_service.config import get_settings
 from notification_service.db import get_database
+from notification_service.deps import close_upstream_clients
+from notification_service.router_internal import router as internal_router
+from notification_service.router_messages import router as messages_router
+from notification_service.worker import BackgroundWorker
 from se_course_common.web import create_service_app
 
 SERVICE_NAME = "notification"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    yield
-    get_database().dispose()
+    settings = get_settings()
+    worker = BackgroundWorker() if settings.worker_enabled else None
+    app.state.worker = worker
+    if worker is not None:
+        worker.start()
+    try:
+        yield
+    finally:
+        if worker is not None:
+            worker.stop()
+        close_upstream_clients()
+        get_database().dispose()
 
 
 def create_app() -> FastAPI:
@@ -33,6 +47,8 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
         health_checks=[("database", get_database().check)],
     )
+    app.include_router(messages_router)
+    app.include_router(internal_router)
     return app
 
 

@@ -67,7 +67,8 @@ def test_report_tracks_real_changes(platform: Platform, admin: str) -> None:
     assert get(platform, admin, path).json() == after
     assert after["total"] == before["total"] + 1
     assert after["closed"] == before["closed"] + 1
-    assert after["on_time"] == before["on_time"] + 1
+    assert after["on_time"] == before["on_time"]
+    assert after["missing_deadline"] == before["missing_deadline"] + 1
     assert after["ratings"]["distribution"][2] == before["ratings"]["distribution"][2] + 1
     assert after["follow_ups"]["distribution"][0] == before["follow_ups"]["distribution"][0] + 1
     assert rating["comment"] not in str(after)

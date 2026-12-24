@@ -198,6 +198,16 @@ def test_admin_detail_returns_complete_original_and_enforces_role(
     assert missing.status_code == 404
     assert missing.json()["code"] == "NOT_FOUND"
 
+    # 防回归：静态路径 /admin/consultations/images 必须命中图片打码列表路由，
+    # 不能被 /admin/consultations/{consultation_id} 抢占并解析成整数失败（422）。
+    assert get(platform, student, "/api/v1/admin/consultations/images").status_code == 403
+    assert get(platform, staff, "/api/v1/admin/consultations/images").status_code == 403
+    images_list = get(
+        platform, admin, "/api/v1/admin/consultations/images", params={"page_size": 100}
+    )
+    assert images_list.status_code == 200, images_list.text
+    assert "items" in images_list.json()
+
 
 def test_faq_pending_list_decision_and_reason(
     platform: Platform,

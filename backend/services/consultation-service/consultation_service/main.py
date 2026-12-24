@@ -47,10 +47,12 @@ def create_app() -> FastAPI:
     )
     app.include_router(student_router)
     app.include_router(unit_router)
+    # images_router 含静态路径 /admin/consultations/images，必须先于
+    # admin_router 的 /admin/consultations/{consultation_id} 挂载，避免被当作详情参数。
+    app.include_router(images_router)
     app.include_router(admin_router)
     app.include_router(public_router)
     app.include_router(privacy_router)
-    app.include_router(images_router)
     app.include_router(internal_router)
     return app
 

@@ -1,4 +1,4 @@
-/** 身份与权限接口：登录、当前用户与注销。 */
+/** 身份与权限接口：本端只用到登录、当前用户与注销。 */
 
 import { http } from '@/api/client'
 import type { LoginResponse, SelfUser } from '@/types/api'

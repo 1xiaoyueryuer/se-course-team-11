@@ -1,4 +1,4 @@
-﻿"""身份与权限的业务逻辑：登录、令牌轮换、账号维护与审计。
+"""身份与权限的业务逻辑：登录、令牌轮换、账号维护与审计。
 
 约定：
 - 用户名大小写不敏感（服务层按 ``lower(username)`` 查重）；学号／工号唯一。
@@ -23,6 +23,7 @@ from identity_service.models import RefreshToken, User, UserAudit
 from identity_service.schemas import (
     AdminUserDetailOut,
     AdminUserOut,
+    PhoneOut,
     ProjectionOut,
     SelfUserOut,
     UserCreateRequest,
@@ -571,3 +572,15 @@ def list_audits(session: Session, *, user_id: int, params: PageParams) -> dict:
 
 def projection(session: Session, *, user_id: int) -> ProjectionOut:
     return projection_view(_find_user(session, user_id))
+
+
+def phone_projection(session: Session, *, user_id: int) -> PhoneOut:
+    """内部接口专用：返回预留电话本人值，仅供咨询在“带入电话”时保存快照。"""
+
+    user = _find_user(session, user_id)
+    return PhoneOut(
+        user_id=user.id,
+        is_active=user.is_active,
+        has_phone=bool(user.phone),
+        phone=user.phone,
+    )

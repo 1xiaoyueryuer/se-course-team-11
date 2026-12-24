@@ -1,38 +1,69 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useRouter, useRoute } from 'vue-router'
+import { useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
+
 import { useAuthStore } from '@/stores/auth'
 
 const auth = useAuthStore()
 const router = useRouter()
-const route = useRoute()
 
-const active = computed(() => route.name as string)
+const displayName = computed(() => auth.user?.display_name ?? '同学')
 
-async function handleLogout() {
+async function handleLogout(): Promise<void> {
   await auth.logout()
-  router.push({ name: 'login' })
+  ElMessage.success('已退出登录')
+  await router.replace({ name: 'login' })
 }
 </script>
 
 <template>
-  <el-container style="height: 100vh">
-    <el-aside width="200px" style="background: #fff; border-right: 1px solid #e4e7ed; padding-top: 16px">
-      <div style="padding: 0 16px; margin-bottom: 20px">
-        <h3 style="margin: 0">校园事务咨询</h3>
-        <div class="muted">{{ auth.user?.display_name }}</div>
-      </div>
-      <el-menu :default-active="active" router>
-        <el-menu-item index="chat">💬 智能问答</el-menu-item>
-        <el-menu-item index="sources">📋 来源浏览</el-menu-item>
-        <el-menu-item index="consult">📝 我要咨询</el-menu-item>
+  <el-container class="layout">
+    <el-header class="header">
+      <div class="brand">校园事务咨询平台 · 学生端</div>
+      <el-menu :default-active="$route.name as string" mode="horizontal" router class="menu">
+        <el-menu-item index="submit" :route="{ name: 'submit' }">发起咨询</el-menu-item>
+        <el-menu-item index="mine" :route="{ name: 'mine' }">我的咨询</el-menu-item>
+        <el-menu-item index="public" :route="{ name: 'public' }">公开大厅</el-menu-item>
       </el-menu>
-      <div style="position: absolute; bottom: 16px; left: 16px">
-        <el-button size="small" text @click="handleLogout">退出登录</el-button>
+      <div class="account">
+        <span class="muted">{{ displayName }}</span>
+        <el-button link type="primary" @click="handleLogout">退出</el-button>
       </div>
-    </el-aside>
-    <el-main style="padding: 0">
+    </el-header>
+    <el-main>
       <router-view />
     </el-main>
   </el-container>
 </template>
+
+<style scoped>
+.layout {
+  min-height: 100vh;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  background: #fff;
+  border-bottom: 1px solid #e4e7ed;
+}
+
+.brand {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.menu {
+  flex: 1;
+  border-bottom: none;
+}
+
+.account {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  white-space: nowrap;
+}
+</style>

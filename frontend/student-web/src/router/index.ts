@@ -1,4 +1,4 @@
-/** 路由与守卫：学生端，未登录或非学生角色回到登录页。 */
+/** 路由与守卫：本端只服务学生，未登录或角色不符一律回到登录页。 */
 
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 
@@ -16,24 +16,36 @@ const routes: RouteRecordRaw[] = [
     path: '/',
     component: () => import('@/layouts/StudentLayout.vue'),
     children: [
-      { path: '', redirect: { name: 'chat' } },
+      { path: '', redirect: { name: 'public' } },
       {
-        path: 'chat',
-        name: 'chat',
-        component: () => import('@/views/ChatView.vue'),
-        meta: { title: '智能问答' },
+        path: 'submit',
+        name: 'submit',
+        component: () => import('@/views/SubmitView.vue'),
+        meta: { title: '发起咨询' },
       },
       {
-        path: 'sources',
-        name: 'sources',
-        component: () => import('@/views/SourcesView.vue'),
-        meta: { title: '来源浏览' },
+        path: 'mine',
+        name: 'mine',
+        component: () => import('@/views/MyConsultationsView.vue'),
+        meta: { title: '我的咨询' },
       },
       {
-        path: 'consult',
-        name: 'consult',
-        component: () => import('@/views/ConsultView.vue'),
-        meta: { title: '我要咨询' },
+        path: 'mine/:id',
+        name: 'mine-detail',
+        component: () => import('@/views/MyConsultationDetailView.vue'),
+        meta: { title: '咨询详情' },
+      },
+      {
+        path: 'public',
+        name: 'public',
+        component: () => import('@/views/PublicHallView.vue'),
+        meta: { title: '公开大厅' },
+      },
+      {
+        path: 'public/:id',
+        name: 'public-detail',
+        component: () => import('@/views/PublicDetailView.vue'),
+        meta: { title: '公开详情' },
       },
     ],
   },
@@ -51,12 +63,16 @@ const routes: RouteRecordRaw[] = [
   },
 ]
 
-const router = createRouter({ history: createWebHistory(), routes })
+const router = createRouter({
+  history: createWebHistory(),
+  routes,
+})
 
 router.beforeEach(async (to) => {
-  document.title = to.meta.title ? `${String(to.meta.title)}｜校园事务咨询` : '校园事务咨询'
-  if (to.meta.public) return true
-
+  document.title = to.meta.title ? `${String(to.meta.title)}｜学生端` : '学生端'
+  if (to.meta.public) {
+    return true
+  }
   const auth = useAuthStore()
   if (!tokenStore.get()) {
     return { name: 'login', query: to.fullPath === '/' ? {} : { redirect: to.fullPath } }

@@ -1,4 +1,4 @@
-/** 登录态：访问令牌放 sessionStorage，刷新令牌只放内存。 */
+/** 登录态：访问令牌放 sessionStorage，刷新令牌只放内存；角色以服务端返回为准。 */
 
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
@@ -25,9 +25,11 @@ export const useAuthStore = defineStore('auth', () => {
 
   async function logout(): Promise<void> {
     try {
-      if (refreshToken.value) await authApi.logout(refreshToken.value)
+      if (refreshToken.value) {
+        await authApi.logout(refreshToken.value)
+      }
     } catch {
-      // 令牌在服务端自然失效
+      // 注销失败也要清空本地登录态
     } finally {
       tokenStore.clear()
       refreshToken.value = null

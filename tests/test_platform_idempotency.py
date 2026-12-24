@@ -140,14 +140,39 @@ def test_different_user_may_reuse_the_same_key(identity_sessions) -> None:
 
 
 def test_other_service_schema_keeps_its_own_records(platform) -> None:
-    """各服务幂等表互不影响：identity 的记录不出现在 consultation 的计数里。"""
+    """各服务幂等表互不影响：identity 写入的记录不出现在 consultation 的计数里。
 
-    engine = sa.create_engine(platform.role_url("consultation"), poolclass=NullPool)
+    M3 起 consultation 有自己的写接口，因此这里比较“写入前后”的增量，而不是要求空表。
+    """
+
+    def count(domain: str) -> int:
+        engine = sa.create_engine(platform.role_url(domain), poolclass=NullPool)
+        try:
+            with engine.connect() as connection:
+                return int(
+                    connection.execute(sa.text("SELECT count(*) FROM idempotency_records")).scalar()
+                    or 0
+                )
+        finally:
+            engine.dispose()
+
+    consultation_before = count("consultation")
+    identity_before = count("identity")
+
+    engine = sa.create_engine(platform.role_url("identity"), poolclass=NullPool)
     try:
-        with engine.connect() as connection:
-            count = connection.execute(
-                sa.text("SELECT count(*) FROM consultation.idempotency_records")
-            ).scalar()
-        assert count == 0
+        with Session(engine) as session:
+            store = IdempotencyStore(session, schema="identity", scope="integration:schema-isolation")
+            store.record(
+                user_id=999,
+                key="it-schema-isolation-probe-0001",
+                request_fingerprint=fingerprint({"probe": "schema-isolation"}),
+                status_code=201,
+                response_body={"ok": True},
+            )
+            session.commit()
     finally:
         engine.dispose()
+
+    assert count("identity") == identity_before + 1
+    assert count("consultation") == consultation_before

@@ -1,5 +1,8 @@
 /**
  * HTTP 客户端：统一携带访问令牌、解析后端的扁平错误信封。
+ *
+ * 访问令牌只放 sessionStorage（关闭标签页即失效），不在前端保存口令；令牌失效时清空并交给
+ * 路由守卫跳登录页。后端错误信封为 {"code","message","request_id","field_errors"?}。
  */
 
 import axios, { AxiosError, type AxiosInstance } from 'axios'
@@ -34,12 +37,14 @@ export const tokenStore = {
 
 export const http: AxiosInstance = axios.create({
   baseURL: import.meta.env.VITE_API_BASE_URL ?? '',
-  timeout: 60000,
+  timeout: 20000,
 })
 
 http.interceptors.request.use((config) => {
   const token = tokenStore.get()
-  if (token) config.headers.Authorization = `Bearer ${token}`
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`
+  }
   return config
 })
 
@@ -77,4 +82,15 @@ export function toApiError(error: unknown): ApiError {
     }
   }
   return { code: 'UNKNOWN', message: '发生未知错误', fieldErrors: {}, status: 0 }
+}
+
+/** 首次提交带幂等键，失败重试时沿用同一个键，避免重复创建。 */
+export function newIdempotencyKey(): string {
+  const bytes = new Uint8Array(16)
+  crypto.getRandomValues(bytes)
+  return Array.from(bytes, (value) => value.toString(16).padStart(2, '0')).join('')
+}
+
+export function withIdempotencyKey(key: string): Record<string, string> {
+  return { 'Idempotency-Key': key }
 }

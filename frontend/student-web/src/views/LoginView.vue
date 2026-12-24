@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
+
 import { toApiError } from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
 
@@ -12,15 +13,17 @@ const route = useRoute()
 const username = ref('')
 const password = ref('')
 const errorMessage = ref('')
+const fieldErrors = ref<Record<string, string>>({})
 const submitting = ref(false)
 
 const redirectTarget = computed(() => {
-  const t = route.query.redirect
-  return typeof t === 'string' && t.startsWith('/') ? t : '/'
+  const target = route.query.redirect
+  return typeof target === 'string' && target.startsWith('/') ? target : '/public'
 })
 
-async function submit() {
+async function submit(): Promise<void> {
   errorMessage.value = ''
+  fieldErrors.value = {}
   if (!username.value || !password.value) {
     errorMessage.value = '请输入用户名与口令'
     return
@@ -28,10 +31,19 @@ async function submit() {
   submitting.value = true
   try {
     await auth.login(username.value, password.value)
+    if (!auth.isStudent) {
+      await auth.logout()
+      await ElMessageBox.alert('该账号不是学生，无法进入学生端。', '无法登录', {
+        type: 'warning',
+      })
+      return
+    }
     ElMessage.success('登录成功')
     await router.replace(redirectTarget.value)
   } catch (error) {
-    errorMessage.value = toApiError(error).message
+    const apiError = toApiError(error)
+    errorMessage.value = apiError.message
+    fieldErrors.value = apiError.fieldErrors
     password.value = ''
   } finally {
     submitting.value = false
@@ -40,26 +52,65 @@ async function submit() {
 </script>
 
 <template>
-  <div style="display:flex;align-items:center;justify-content:center;min-height:100vh">
-    <el-card style="width:380px">
+  <div class="login-page">
+    <el-card class="login-card">
       <template #header>
-        <div style="text-align:center">
-          <h2 style="margin:0">校园事务咨询</h2>
-          <p class="muted">学生端 · 智能问答</p>
+        <div class="login-header">
+          <h2>学生端</h2>
+          <p class="muted">校园事务咨询平台 · 仅学生可登录</p>
         </div>
       </template>
       <el-form label-position="top" @submit.prevent="submit">
-        <el-form-item label="用户名">
-          <el-input v-model="username" autocomplete="username" placeholder="学号或用户名" />
+        <el-form-item label="用户名" :error="fieldErrors.username">
+          <el-input v-model="username" autocomplete="username" placeholder="学生用户名" />
         </el-form-item>
-        <el-form-item label="口令">
-          <el-input v-model="password" type="password" show-password autocomplete="current-password" placeholder="口令" @keyup.enter="submit" />
+        <el-form-item label="口令" :error="fieldErrors.password">
+          <el-input
+            v-model="password"
+            type="password"
+            show-password
+            autocomplete="current-password"
+            placeholder="口令"
+            @keyup.enter="submit"
+          />
         </el-form-item>
         <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" />
-        <el-button type="primary" :loading="submitting" style="width:100%;margin-top:12px" @click="submit">
+        <el-button
+          class="login-button"
+          type="primary"
+          :loading="submitting"
+          @click="submit"
+        >
           登录
         </el-button>
       </el-form>
+      <p class="muted">账号由学校统一导入，本端不提供注册入口。</p>
     </el-card>
   </div>
 </template>
+
+<style scoped>
+.login-page {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+}
+
+.login-card {
+  width: 380px;
+}
+
+.login-header h2 {
+  margin: 0 0 4px;
+}
+
+.login-header p {
+  margin: 0;
+}
+
+.login-button {
+  width: 100%;
+  margin: 12px 0;
+}
+</style>

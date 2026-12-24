@@ -12,6 +12,24 @@ body {
   color: #303133;
 }
 
+.page-card {
+  background: #fff;
+  border-radius: 6px;
+  padding: 16px 20px;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.toolbar .spacer {
+  flex: 1;
+}
+
 .muted {
   color: #909399;
   font-size: 12px;

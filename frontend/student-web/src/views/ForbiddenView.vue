@@ -1,8 +1,12 @@
+<script setup lang="ts">
+import { ElResult } from 'element-plus'
+</script>
+
 <template>
-  <div style="display:flex;align-items:center;justify-content:center;min-height:100vh">
-    <el-result icon="warning" title="无权访问" sub-title="当前账号不是学生角色，无法使用本端功能">
+  <div class="page-card" style="margin: 40px auto; max-width: 600px">
+    <el-result icon="warning" title="无权访问" sub-title="该账号角色无权访问学生端。">
       <template #extra>
-        <el-button type="primary" @click="$router.push({ name: 'login' })">返回登录</el-button>
+        <el-button type="primary" @click="$router.replace({ name: 'login' })">返回登录</el-button>
       </template>
     </el-result>
   </div>

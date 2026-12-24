@@ -282,6 +282,11 @@ def platform() -> Platform:
         if domain == "directory":
             # 目录的管理动作会用身份服务的内部投影复核管理员状态。
             env["IDENTITY_BASE_URL"] = f"http://127.0.0.1:{service_ports['identity']}"
+        if domain == "consultation":
+            # 咨询校验主题／单位事实、学生电话快照与工作日历，都走目标服务的内部接口。
+            env["IDENTITY_BASE_URL"] = f"http://127.0.0.1:{service_ports['identity']}"
+            env["DIRECTORY_BASE_URL"] = f"http://127.0.0.1:{service_ports['directory']}"
+            env["CONSULTATION_UPLOAD_DIR"] = str(LOG_DIR / "consultation-uploads")
         process = _start_process(
             [
                 sys.executable,

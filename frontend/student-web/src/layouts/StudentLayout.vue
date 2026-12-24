@@ -12,6 +12,11 @@ const router = useRouter()
 const route = useRoute()
 
 const displayName = computed(() => auth.user?.display_name ?? '同学')
+const avatarText = computed(() => displayName.value.slice(0, 1))
+
+function goProfile(): void {
+  void router.push({ name: 'profile' })
+}
 
 // 详情页归属到对应的一级菜单
 const activeMenu = computed(() => {
@@ -21,10 +26,10 @@ const activeMenu = computed(() => {
 })
 
 const NAV_ITEMS = [
-  { index: 'submit', label: '发起咨询' },
-  { index: 'mine', label: '我的咨询' },
   { index: 'public', label: '公开大厅' },
   { index: 'ai', label: '智能问答' },
+  { index: 'submit', label: '发起咨询' },
+  { index: 'mine', label: '我的咨询' },
 ]
 
 let timer: number | undefined
@@ -66,6 +71,18 @@ async function handleLogout(): Promise<void> {
         </el-menu-item>
       </el-menu>
       <div class="account">
+        <el-avatar
+          class="avatar"
+          :size="32"
+          role="button"
+          tabindex="0"
+          title="个人中心"
+          aria-label="进入个人中心"
+          @click="goProfile"
+          @keydown.enter="goProfile"
+        >
+          {{ avatarText }}
+        </el-avatar>
         <span class="muted">{{ displayName }}</span>
         <el-button link type="primary" @click="handleLogout">退出</el-button>
       </div>
@@ -115,5 +132,13 @@ async function handleLogout(): Promise<void> {
   align-items: center;
   gap: 12px;
   white-space: nowrap;
+}
+
+.avatar {
+  cursor: pointer;
+  flex-shrink: 0;
+  background: #409eff;
+  color: #fff;
+  font-weight: 600;
 }
 </style>

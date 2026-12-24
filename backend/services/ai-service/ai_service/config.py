@@ -16,6 +16,11 @@ class Settings(CommonSettings):
         validation_alias="AI_DATABASE_URL",
         description="本服务专用数据库账号连接串（只能访问 ai schema）",
     )
+    consultation_base_url: str = Field(
+        default="http://127.0.0.1:8003",
+        validation_alias="CONSULTATION_BASE_URL",
+        description="咨询办理服务地址（读取已办结公开投影，内部令牌调用）",
+    )
 
     # ── 学校模型中转站（OpenAI 兼容）──
     llm_base_url: str = Field(

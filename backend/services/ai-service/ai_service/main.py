@@ -19,7 +19,7 @@ from ai_service.router_internal import router as internal_router
 from se_course_common.web import create_service_app
 
 SERVICE_NAME = "ai"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 
 @asynccontextmanager

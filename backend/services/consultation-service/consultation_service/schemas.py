@@ -168,3 +168,16 @@ class PrivacyDecisionRequest(Request):
     decision_reason: Reason
     # 批准打码时必须给出遮挡后的公开版本正文。
     redacted_content: str | None = Field(default=None, min_length=1, max_length=1000)
+
+
+class SensitiveRedactRequest(Request):
+    """管理员确认打码：填写遮挡后的公开文本与原因。"""
+
+    redacted_content: str = Field(min_length=1, max_length=2000)
+    reason: Reason
+
+
+class SensitiveReasonRequest(Request):
+    """管理员转受限或忽略提示时填写原因。"""
+
+    reason: Reason

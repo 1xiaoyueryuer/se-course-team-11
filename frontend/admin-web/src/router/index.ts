@@ -48,6 +48,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '变更审计' },
       },
       {
+        path: 'sensitive-findings',
+        name: 'sensitive-findings',
+        component: () => import('@/views/SensitiveFindingsView.vue'),
+        meta: { title: '敏感信息提示' },
+      },
+      {
         path: 'messages',
         name: 'messages',
         component: () => import('@/views/MessagesView.vue'),

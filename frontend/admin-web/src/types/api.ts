@@ -138,3 +138,41 @@ export interface DirectoryAudit {
   request_id: string | null
   created_at: string
 }
+
+export interface SensitiveMatch {
+  type: string
+  label: string
+  start: number
+  end: number
+  snippet: string
+}
+
+export interface SensitiveFindingConsultation {
+  id: number
+  type: string
+  topic_name: string
+  unit_name: string
+  visibility: string
+  status: string
+  closed_at: string | null
+  row_version: number
+}
+
+export interface SensitiveFinding {
+  id: number
+  consultation_id: number
+  source_type: 'public_content' | 'timeline_event' | 'final_reply' | string
+  source_id: number | null
+  source_label: string
+  source_version: number
+  matches: SensitiveMatch[]
+  status: 'pending' | 'resolved' | 'ignored' | 'superseded' | string
+  resolution_action: 'redact' | 'restrict' | 'ignore' | null
+  resolution_reason: string | null
+  resolved_by: number | null
+  resolved_at: string | null
+  created_at: string
+  public_text: string
+  original_text: string
+  consultation: SensitiveFindingConsultation | null
+}

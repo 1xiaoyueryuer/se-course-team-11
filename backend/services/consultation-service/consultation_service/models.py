@@ -29,6 +29,9 @@ from consultation_service.db import metadata
 CONSULTATION_TYPES = ("consultation", "suggestion", "complaint", "repair")
 VISIBILITIES = ("public", "restricted")
 STATUSES = ("pending", "processing", "supervising", "closed", "cancelled")
+SENSITIVE_SOURCE_TYPES = ("public_content", "timeline_event", "final_reply")
+SENSITIVE_STATUSES = ("pending", "resolved", "ignored", "superseded")
+SENSITIVE_ACTIONS = ("redact", "restrict", "ignore")
 
 
 class Base(DeclarativeBase):
@@ -272,6 +275,43 @@ class PrivacyRequest(Base):
     decided_by: Mapped[int | None] = mapped_column(BigInteger)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     decision_reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class SensitiveFinding(Base):
+    """敏感信息自动识别提示：只记录疑似命中，等待学校管理员人工确认。"""
+
+    __tablename__ = "sensitive_findings"
+    __table_args__ = (
+        CheckConstraint(
+            _in_list("source_type", SENSITIVE_SOURCE_TYPES),
+            name="ck_sensitive_findings_source_type",
+        ),
+        CheckConstraint(
+            _in_list("status", SENSITIVE_STATUSES),
+            name="ck_sensitive_findings_status",
+        ),
+        CheckConstraint(
+            _in_list("resolution_action", SENSITIVE_ACTIONS),
+            name="ck_sensitive_findings_action",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    consultation_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("consultations.id", ondelete="CASCADE"), nullable=False
+    )
+    source_type: Mapped[str] = mapped_column(String(24), nullable=False)
+    source_id: Mapped[int | None] = mapped_column(BigInteger)
+    source_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    matches: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    resolution_action: Mapped[str | None] = mapped_column(String(16))
+    resolved_by: Mapped[int | None] = mapped_column(BigInteger)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    resolution_reason: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

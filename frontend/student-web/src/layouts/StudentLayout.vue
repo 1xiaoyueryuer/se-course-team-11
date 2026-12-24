@@ -1,14 +1,29 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
 import { useAuthStore } from '@/stores/auth'
 
 const auth = useAuthStore()
 const router = useRouter()
+const route = useRoute()
 
 const displayName = computed(() => auth.user?.display_name ?? '同学')
+
+// 详情页归属到对应的一级菜单
+const activeMenu = computed(() => {
+  if (route.name === 'mine-detail') return 'mine'
+  if (route.name === 'public-detail') return 'public'
+  return route.name as string
+})
+
+const NAV_ITEMS = [
+  { index: 'submit', label: '发起咨询' },
+  { index: 'mine', label: '我的咨询' },
+  { index: 'public', label: '公开大厅' },
+  { index: 'ai', label: '智能问答' },
+]
 
 async function handleLogout(): Promise<void> {
   await auth.logout()
@@ -21,17 +36,17 @@ async function handleLogout(): Promise<void> {
   <el-container class="layout">
     <el-header class="header">
       <div class="brand">校园事务咨询平台 · 学生端</div>
-      <el-menu :default-active="$route.name as string" mode="horizontal" router class="menu">
-        <el-menu-item index="submit" :route="{ name: 'submit' }">发起咨询</el-menu-item>
-        <el-menu-item index="mine" :route="{ name: 'mine' }">我的咨询</el-menu-item>
-        <el-menu-item index="public" :route="{ name: 'public' }">公开大厅</el-menu-item>
+      <el-menu :default-active="activeMenu" mode="horizontal" router class="menu">
+        <el-menu-item v-for="item in NAV_ITEMS" :key="item.index" :index="item.index" :route="{ name: item.index }">
+          {{ item.label }}
+        </el-menu-item>
       </el-menu>
       <div class="account">
         <span class="muted">{{ displayName }}</span>
         <el-button link type="primary" @click="handleLogout">退出</el-button>
       </div>
     </el-header>
-    <el-main>
+    <el-main class="main">
       <router-view />
     </el-main>
   </el-container>
@@ -58,6 +73,11 @@ async function handleLogout(): Promise<void> {
 .menu {
   flex: 1;
   border-bottom: none;
+}
+
+.main {
+  padding: 0;
+  overflow: hidden;
 }
 
 .account {

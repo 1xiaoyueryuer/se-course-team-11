@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from collections.abc import AsyncIterator
 
@@ -20,7 +21,8 @@ from ai_service.deps import SessionDep, StudentUserDep, get_model_relay
 from ai_service.model_relay import RelayError
 from ai_service.models import AiConversation, AiMessage
 from ai_service.prompts import SYSTEM_PROMPT, build_context, build_refusal_answer
-from ai_service.retrieval import registry
+from ai_service.relevance import verify_relevance
+from ai_service.retrieval import registry, filter_relevant_documents
 from ai_service.schemas import (
     ChatRequest,
     ChatResponse,
@@ -77,14 +79,13 @@ async def chat(
         except Exception:
             logger.warning("查询向量获取失败，本次仅用 BM25", exc_info=True)
 
-    results = registry.search(cleaned, query_vector=query_vector, settings=settings)
-    has_basis = any(r.rrf_score >= settings.retrieval_min_score for r in results)
-    top_k = [r for r in results if r.rrf_score >= settings.retrieval_min_score]
-
-    if not has_basis:
+    # 模型未配置：如实告知，而不是给一条「查不到」的假拒答
+    if relay is None:
         assistant = AiMessage(
             conversation_id=conversation.id, role="assistant",
-            content=build_refusal_answer(), generation_status="completed", has_basis=False,
+            content="模型服务未配置，暂时无法生成回答。请联系管理员配置中转站令牌。",
+            generation_status="failed", has_basis=None,
+            error_message="模型服务未配置调用令牌",
         )
         session.add(assistant)
         session.flush()
@@ -93,12 +94,17 @@ async def chat(
             answered=False, transfer_hint=True,
         )
 
-    if relay is None:
+    results = registry.search(cleaned, query_vector=query_vector, settings=settings)
+    top_k = filter_relevant_documents(results, settings)
+
+    # 语义相关性 / 能力边界审核：只是词面相似的不算数
+    in_scope, top_k = await verify_relevance(relay, cleaned, top_k)
+    has_basis = in_scope and bool(top_k)
+
+    if not has_basis:
         assistant = AiMessage(
             conversation_id=conversation.id, role="assistant",
-            content="模型服务未配置，暂时无法生成回答。请联系管理员配置中转站令牌。",
-            generation_status="failed", has_basis=None,
-            error_message="模型服务未配置调用令牌",
+            content=build_refusal_answer(), generation_status="completed", has_basis=False,
         )
         session.add(assistant)
         session.flush()
@@ -137,7 +143,9 @@ async def chat(
     )
     session.add(assistant)
     session.flush()
-    _save_citations(session, assistant.id, top_k)
+    _save_citations(session, assistant.id, top_k, answer)
+    session.flush()
+    session.refresh(assistant)
     conversation.updated_at = assistant.created_at  # type: ignore[attr-defined]
     return ChatResponse(
         conversation_id=conversation.id,
@@ -171,9 +179,25 @@ async def _sse_chat(
         except Exception:
             logger.warning("查询向量获取失败，本次仅用 BM25", exc_info=True)
 
+    if relay is None:
+        session.add(AiMessage(
+            conversation_id=conversation.id, role="assistant",
+            content="模型服务未配置，暂时无法生成回答。",
+            generation_status="failed", has_basis=None,
+            error_message="模型服务未配置调用令牌",
+        ))
+        session.flush()
+        yield _sse_event("meta", {"conversation_id": conversation.id})
+        yield _sse_event("delta", {"content": "模型服务未配置，暂时无法生成回答。"})
+        yield _sse_event("error", {"message": "模型服务未配置调用令牌"})
+        return
+
     results = registry.search(question, query_vector=query_vector, settings=settings)
-    has_basis = any(r.rrf_score >= settings.retrieval_min_score for r in results)
-    top_k = [r for r in results if r.rrf_score >= settings.retrieval_min_score]
+    top_k = filter_relevant_documents(results, settings)
+
+    # 语义相关性 / 能力边界审核：只是词面相似的不算数
+    in_scope, top_k = await verify_relevance(relay, question, top_k)
+    has_basis = in_scope and bool(top_k)
 
     if not has_basis:
         assistant = AiMessage(
@@ -186,12 +210,6 @@ async def _sse_chat(
         yield _sse_event("delta", {"content": build_refusal_answer()})
         yield _sse_event("citations", {"items": []})
         yield _sse_event("done", {"has_basis": False, "transfer_hint": True})
-        return
-
-    if relay is None:
-        yield _sse_event("meta", {"conversation_id": conversation.id})
-        yield _sse_event("delta", {"content": "模型服务未配置，暂时无法生成回答。"})
-        yield _sse_event("error", {"message": "模型服务未配置调用令牌"})
         return
 
     context = build_context(top_k)
@@ -220,6 +238,7 @@ async def _sse_chat(
         return
 
     full_text = "".join(accumulated)
+    referenced_ranks = {int(n) for n in re.findall(r"\[来源\s*(\d+)\]", full_text)}
     assistant = AiMessage(
         conversation_id=conversation.id, role="assistant",
         content=full_text, generation_status="completed",
@@ -227,10 +246,12 @@ async def _sse_chat(
     )
     session.add(assistant)
     session.flush()
-    _save_citations(session, assistant.id, top_k)
+    _save_citations(session, assistant.id, top_k, full_text)
+    session.flush()
+    session.refresh(assistant)
     conversation.updated_at = assistant.created_at  # type: ignore[attr-defined]
 
-    citations_data = [
+    all_items = [
         CitationOut(
             rank=i + 1,
             consultation_id=d.consultation_id,
@@ -238,13 +259,13 @@ async def _sse_chat(
             published_at=d.published_at,
             source_url=d.source_url,
             snippet=d.snippet,
-            referenced=True,
+            referenced=referenced_ranks.__contains__(i + 1),
         )
         for i, d in enumerate(top_k)
     ]
     yield _sse_event(
         "citations",
-        {"items": [c.model_dump(mode="json") for c in citations_data]},
+        {"items": [c.model_dump(mode="json") for c in all_items if c.referenced] or []},
     )
     yield _sse_event("done", {"has_basis": True, "transfer_hint": False})
 

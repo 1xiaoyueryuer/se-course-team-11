@@ -76,6 +76,13 @@ class Settings(CommonSettings):
         validation_alias="AI_RETRIEVAL_MIN_SCORE",
         description="RRF 最低分门槛：不足则按无依据拒答，不调用模型",
     )
+    semantic_min_similarity: float = Field(
+        default=0.45,
+        gt=0.0,
+        le=1.0,
+        validation_alias="AI_SEMANTIC_MIN_SIMILARITY",
+        description="语义相关性余弦相似度门槛：低于此值的文档视为语义不相关，即使 RRF 排名靠前也过滤掉（须题集校准）",
+    )
     context_max_chars: int = Field(
         default=12000,
         ge=1000,

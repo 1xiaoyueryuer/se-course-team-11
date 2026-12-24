@@ -159,3 +159,82 @@ export interface ImageUploadResult {
   image_id: number
   url: string | null
 }
+
+// ── AI 智能问答 ──
+
+export interface Citation {
+  rank: number
+  consultation_id: string
+  unit_name: string
+  published_at: string | null
+  source_url: string
+  snippet: string
+  referenced: boolean
+}
+
+export interface ChatMessage {
+  id: number
+  conversation_id: number
+  role: 'user' | 'assistant'
+  content: string
+  generation_status: 'completed' | 'stopped' | 'failed'
+  has_basis: boolean | null
+  error_message: string | null
+  model: string | null
+  latency_ms: number | null
+  created_at: string
+  citations: Citation[]
+}
+
+export interface ChatResponse {
+  conversation_id: number
+  message: ChatMessage
+  answered: boolean
+  transfer_hint: boolean
+}
+
+export interface Conversation {
+  id: number
+  title: string
+  created_at: string
+  updated_at: string
+}
+
+export interface ConversationDetail extends Conversation {
+  messages: ChatMessage[]
+}
+
+export interface Feedback {
+  message_id: number
+  rating: 'up' | 'down'
+}
+
+export interface ImportedConsultation {
+  id: number
+  consultation_id: string
+  unit_name: string
+  status: string
+  question: string
+  asked_at: string | null
+  answered_at: string | null
+  event_count: number
+  image_count: number
+  source_url: string
+}
+
+export interface ImportedEvent {
+  seq: number
+  status_text: string
+  status_code: string
+  occurred_at: string | null
+  unit_label: string
+  unit_name: string
+  content_label: string
+  content: string | null
+  image_count: number
+}
+
+export interface ImportedDetail extends ImportedConsultation {
+  answer: string | null
+  events: ImportedEvent[]
+}

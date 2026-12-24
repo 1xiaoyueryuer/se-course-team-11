@@ -99,19 +99,62 @@ def test_rrf_fusion_scores():
     assert len(results) >= 1
 
 
+# ── 语义相关性门槛 ──
+
+
+def _make_doc(rank: int, score: float, vector_score: float | None = None):
+    from ai_service.retrieval import RetrievedDocument
+    from datetime import datetime, timezone
+    return RetrievedDocument(
+        document_id=rank, consultation_id=f"c{rank}", source_type="imported_snapshot",
+        version=1, unit_name="单位", title=f"文档{rank}", question_text="问题",
+        reply_text="答复", asked_at=None, published_at=datetime(2026, 10, 1, tzinfo=timezone.utc),
+        source_url="", rrf_score=score, vector_score=vector_score,
+    )
+
+
+def test_filter_requires_semantic_similarity_when_vector_available():
+    from ai_service.retrieval import filter_relevant_documents
+    settings = get_settings()
+    docs = [
+        _make_doc(1, score=0.02, vector_score=0.80),  # 语义相关
+        _make_doc(2, score=0.02, vector_score=0.10),  # 仅词面相似
+    ]
+    kept = filter_relevant_documents(docs, settings)
+    assert [d.document_id for d in kept] == [1]
+
+
+def test_filter_falls_back_to_rrf_when_no_vectors():
+    from ai_service.retrieval import filter_relevant_documents
+    settings = get_settings()
+    docs = [
+        _make_doc(1, score=0.02, vector_score=None),
+        _make_doc(2, score=0.01, vector_score=None),  # 低于 RRF 门槛
+    ]
+    kept = filter_relevant_documents(docs, settings)
+    assert [d.document_id for d in kept] == [1]
+
+
+def test_parse_relevance_json_tolerates_fence():
+    from ai_service.prompts import parse_relevance_json
+    raw = '```json\n{"in_scope": false, "relevant_ranks": [], "reason": "无关"}\n```'
+    data = parse_relevance_json(raw)
+    assert data == {"in_scope": False, "relevant_ranks": [], "reason": "无关"}
+    assert parse_relevance_json("not json") is None
+
+
 # ── 提示词 ──
 
 
 def test_system_prompt_contains_keywords():
-    assert "只依据来源" in SYSTEM_PROMPT
-    assert "不要编造" in SYSTEM_PROMPT
-    assert "来源不足时明确说明" in SYSTEM_PROMPT
+    assert "只根据来源文档" in SYSTEM_PROMPT
+    assert "校园事务" in SYSTEM_PROMPT
     assert "[来源 N]" in SYSTEM_PROMPT
 
 
 def test_refusal_answer():
     refusal = build_refusal_answer()
-    assert "暂时无法确定" in refusal
+    assert "校园事务" in refusal
     assert "意见通" in refusal
 
 

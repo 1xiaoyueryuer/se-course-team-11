@@ -66,11 +66,17 @@ class RetrievedDocument:
     rrf_score: float
     bm25_rank: int | None = None
     vector_rank: int | None = None
+    vector_score: float | None = None
 
     @property
     def snippet(self) -> str:
-        text = (self.question_text or self.title).strip().replace("\n", " ")
-        return text[:120]
+        """来源卡片摘要：优先展示部门答复开头，其次提问。"""
+
+        reply = (self.reply_text or "").strip().replace("\n", " ")
+        if reply:
+            return reply[:120]
+        question = (self.question_text or self.title).strip().replace("\n", " ")
+        return question[:120]
 
 
 @dataclass
@@ -211,8 +217,10 @@ class RetrievalIndex:
         bm25_ranked = self._bm25.search(query_tokens, settings.retrieval_candidates)
 
         vector_ranked: list[tuple[int, float]] = []
+        vector_scores: dict[int, float] = {}
         if query_vector and self.vector_ready:
             vector_ranked = self._vector.search(query_vector, settings.retrieval_candidates)
+            vector_scores = {doc_id: score for doc_id, score in vector_ranked}
 
         fused = self._reciprocal_rank_fusion(
             {"bm25": bm25_ranked, "vector": vector_ranked}, k=settings.rrf_k
@@ -238,6 +246,7 @@ class RetrievalIndex:
                     rrf_score=score,
                     bm25_rank=ranks.get("bm25"),
                     vector_rank=ranks.get("vector"),
+                    vector_score=vector_scores.get(document_id),
                 )
             )
         return results
@@ -328,6 +337,30 @@ class IndexRegistry:
 
 def _vector_count(index: RetrievalIndex) -> int:
     return len(index._vector)  # noqa: SLF001 - 同模块内部统计
+
+
+def filter_relevant_documents(
+    results: Sequence[RetrievedDocument],
+    settings: Settings,
+) -> list[RetrievedDocument]:
+    """语义相关性门槛：过滤掉「仅词面相似、语义不相干」的检索结果。
+
+    - 向量可用（结果带 ``vector_score``）：同时要求 RRF 分数 >= ``retrieval_min_score``
+      且余弦相似度 >= ``semantic_min_similarity``。后者是关键——它把 BM25 因词面重叠
+      召回、但语义与提问无关的文档挡在模型之外（例如"明天是什么日子"不应命中
+      "大闸蟹在哪个日子"）。
+    - 向量不可用（BM25 单路）：退化为仅按 RRF 分数过滤（无语义信号可依，属已知降级）。
+    """
+
+    vector_ready = any(result.vector_score is not None for result in results)
+    relevant: list[RetrievedDocument] = []
+    for result in results:
+        if result.rrf_score < settings.retrieval_min_score:
+            continue
+        if vector_ready and (result.vector_score or 0.0) < settings.semantic_min_similarity:
+            continue
+        relevant.append(result)
+    return relevant
 
 
 # 进程级单例：main.py 的 lifespan 装载，导入脚本与内部刷新接口触发重建。

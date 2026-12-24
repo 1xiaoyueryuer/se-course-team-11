@@ -32,7 +32,7 @@ from ai_service.prompts import (
     build_context,
     build_refusal_answer,
 )
-from ai_service.retrieval import RetrievedDocument, registry
+from ai_service.retrieval import RetrievedDocument, registry, filter_relevant_documents
 from ai_service.model_relay import ModelRelay, RelayError
 
 logger = logging.getLogger(__name__)
@@ -95,8 +95,8 @@ def process_chat(
     # 再调 sync process_chat_with_vector()。这里提供同步入口给测试。）
     results = registry.search(cleaned, query_vector=None, settings=settings)
 
-    has_basis = any(r.rrf_score >= settings.retrieval_min_score for r in results)
-    top_k = [r for r in results if r.rrf_score >= settings.retrieval_min_score]
+    top_k = filter_relevant_documents(results, settings)
+    has_basis = bool(top_k)
 
     latency_ms = int((time.monotonic() - started) * 1000)
 
@@ -148,10 +148,9 @@ def process_chat(
         )
         session.add(assistant_msg)
         session.flush()
-
-        # 引用（所有命中 top-k 文档都作为引用保存；model 标注参照的标记 referenced）
         _save_citations(session, assistant_msg.id, top_k)
         session.flush()
+        session.refresh(assistant_msg)
         conv_to_save.updated_at = assistant_msg.created_at  # type: ignore[attr-defined]
         return _message_out(assistant_msg), assistant_msg
 
@@ -213,8 +212,8 @@ def process_chat_with_vector(
 
     started = time.monotonic()
     results = registry.search(cleaned, query_vector=query_vector, settings=settings)
-    has_basis = any(r.rrf_score >= settings.retrieval_min_score for r in results)
-    top_k = [r for r in results if r.rrf_score >= settings.retrieval_min_score]
+    top_k = filter_relevant_documents(results, settings)
+    has_basis = bool(top_k)
     latency_ms = int((time.monotonic() - started) * 1000)
 
     if not has_basis:
@@ -261,6 +260,8 @@ def process_chat_with_vector(
     session.add(assistant_msg)
     session.flush()
     _save_citations(session, assistant_msg.id, top_k)
+    session.flush()
+    session.refresh(assistant_msg)
     return _message_out(assistant_msg), assistant_msg
 
 
@@ -268,8 +269,16 @@ def process_chat_with_vector(
 
 
 def _save_citations(
-    session: Session, message_id: int, documents: list[RetrievedDocument]
+    session: Session,
+    message_id: int,
+    documents: list[RetrievedDocument],
+    answer: str = "",
 ) -> None:
+    """保存引用。``referenced`` 依据回答正文是否出现 ``[来源 N]`` 标记来判定。"""
+
+    import re
+
+    marked = {int(n) for n in re.findall(r"\[来源\s*(\d+)\]", answer or "")}
     for rank, doc in enumerate(documents, 1):
         session.add(
             AiCitation(
@@ -277,7 +286,7 @@ def _save_citations(
                 document_id=doc.document_id,
                 rank=rank,
                 rrf_score=doc.rrf_score,
-                referenced=False,  # 非流式回答不容易从文本中准确提取 [N]，全部标记 referenced
+                referenced=rank in marked,
                 consultation_id=doc.consultation_id,
                 unit_name=doc.unit_name,
                 published_at=doc.published_at,
@@ -293,11 +302,30 @@ def _save_citations(
 def _message_out(msg: AiMessage) -> ChatMessageOut:
     from ai_service.schemas import ChatMessageOut, CitationOut  # noqa: PLC0415
 
-    citations = (
-        [CitationOut.model_validate(c, from_attributes=True) for c in getattr(msg, "citations", []) or []]
-        if hasattr(msg, "citations")
-        else []
-    )
+    # 注意：不能直接用 msg.citations —— AiMessage.citations 是 selectin 预加载的空列表，
+    # 新建的 AiCitation 还没进该 collection，必须用 session 查询刷新。
+    citations_orm = []
+    try:
+        citations_orm = list(msg.citations or [])
+    except Exception:
+        citations_orm = []
+    if not citations_orm and getattr(msg, "id", None):
+        from sqlalchemy import select
+        from ai_service.models import AiCitation
+        from ai_service.db import get_database
+
+        try:
+            with get_database().session_scope() as session:
+                citations_orm = list(
+                    session.scalars(
+                        select(AiCitation)
+                        .where(AiCitation.message_id == msg.id)
+                        .order_by(AiCitation.rank)
+                    ).all()
+                )
+        except Exception:
+            citations_orm = []
+    citations = [CitationOut.model_validate(c, from_attributes=True) for c in citations_orm]
     return ChatMessageOut(
         id=msg.id,
         conversation_id=msg.conversation_id,

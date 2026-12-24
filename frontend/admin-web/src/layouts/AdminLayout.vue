@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
 import { useAuthStore } from '@/stores/auth'
@@ -9,9 +9,13 @@ import { useMessageStore } from '@/stores/messages'
 const auth = useAuthStore()
 const messageStore = useMessageStore()
 const router = useRouter()
+const route = useRoute()
 let timer: number | undefined
 
 const displayName = computed(() => auth.user?.display_name ?? '管理员')
+const activeMenu = computed(() =>
+  route.name === 'consultation-detail' ? 'consultations' : String(route.name ?? ''),
+)
 
 onMounted(() => {
   void messageStore.refreshUnread()
@@ -34,7 +38,9 @@ async function handleLogout(): Promise<void> {
   <el-container class="layout">
     <el-header class="header">
       <div class="brand">校园事务咨询平台 · 学校管理员端</div>
-      <el-menu :default-active="$route.name as string" mode="horizontal" router class="menu">
+      <el-menu :default-active="activeMenu" mode="horizontal" router class="menu">
+        <el-menu-item index="consultations" :route="{ name: 'consultations' }">咨询处置</el-menu-item>
+        <el-menu-item index="faq-approvals" :route="{ name: 'faq-approvals' }">常见问题审批</el-menu-item>
         <el-menu-item index="accounts" :route="{ name: 'accounts' }">账号管理</el-menu-item>
         <el-menu-item index="directory" :route="{ name: 'directory' }">单位与主题</el-menu-item>
         <el-menu-item index="calendar" :route="{ name: 'calendar' }">工作日历与时限</el-menu-item>

@@ -306,9 +306,13 @@ async function handleEdit(): Promise<void> {
           <el-form-item label="评语（选填）">
             <el-input v-model="evalComment" type="textarea" :rows="3" maxlength="500" show-word-limit />
           </el-form-item>
-          <el-checkbox v-model="evalPublic">公开评价</el-checkbox>
-          <el-button style="margin-top: 12px" type="primary" :loading="evalSaving" @click="handleEvaluation">提交</el-button>
-          <el-button @click="evaluationVisible = false">取消</el-button>
+          <div class="form-action-row">
+            <el-checkbox v-model="evalPublic">公开评价</el-checkbox>
+            <div class="form-action-buttons">
+              <el-button type="primary" :loading="evalSaving" @click="handleEvaluation">提交</el-button>
+              <el-button @click="evaluationVisible = false">取消</el-button>
+            </div>
+          </div>
         </el-form>
       </el-card>
 
@@ -321,9 +325,13 @@ async function handleEdit(): Promise<void> {
           <el-form-item label="评语（选填）">
             <el-input v-model="followUpComment" type="textarea" :rows="3" maxlength="500" show-word-limit />
           </el-form-item>
-          <el-checkbox v-model="followUpPublic">公开追评</el-checkbox>
-          <el-button style="margin-top: 12px" type="primary" :loading="followUpSaving" @click="handleFollowUp">提交追评</el-button>
-          <el-button @click="followUpVisible = false">取消</el-button>
+          <div class="form-action-row">
+            <el-checkbox v-model="followUpPublic">公开追评</el-checkbox>
+            <div class="form-action-buttons">
+              <el-button type="primary" :loading="followUpSaving" @click="handleFollowUp">提交追评</el-button>
+              <el-button @click="followUpVisible = false">取消</el-button>
+            </div>
+          </div>
         </el-form>
       </el-card>
 
@@ -355,3 +363,24 @@ async function handleEdit(): Promise<void> {
     </template>
   </div>
 </template>
+
+<style scoped>
+.form-action-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.form-action-buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.form-action-buttons :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+</style>

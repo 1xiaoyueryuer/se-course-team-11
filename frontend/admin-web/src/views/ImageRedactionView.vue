@@ -12,7 +12,6 @@ interface MaskRegion {
   y: number
   width: number
   height: number
-  mode: 'black' | 'mosaic'
 }
 
 const items = ref<AdminConsultationImages[]>([])
@@ -31,7 +30,6 @@ const maskDialog = reactive({
   visible: false,
   consultationId: 0,
   image: null as AdminConsultationImage | null,
-  mode: 'black' as 'black' | 'mosaic',
   reason: '',
   saving: false,
   loading: false,
@@ -113,12 +111,7 @@ function redraw(): void {
   ctx.clearRect(0, 0, canvas.width, canvas.height)
   ctx.drawImage(sourceImage, 0, 0, canvas.width, canvas.height)
   for (const region of regions.value) {
-    if (region.mode === 'black') {
-      ctx.fillStyle = '#000000'
-      ctx.fillRect(region.x, region.y, region.width, region.height)
-    } else {
-      applyMosaic(ctx, region)
-    }
+    applyMosaic(ctx, region)
   }
   if (dragStart && dragCurrent) {
     const x = Math.min(dragStart.x, dragCurrent.x)
@@ -198,7 +191,7 @@ function onPointerUp(event: PointerEvent): void {
     const width = Math.abs(point.x - dragStart.x)
     const height = Math.abs(point.y - dragStart.y)
     if (width >= 4 && height >= 4) {
-      regions.value.push({ x, y, width, height, mode: maskDialog.mode })
+      regions.value.push({ x, y, width, height })
     }
   }
   dragStart = null
@@ -220,7 +213,6 @@ async function openMask(consultationId: number, image: AdminConsultationImage): 
   releaseMaskSource()
   maskDialog.consultationId = consultationId
   maskDialog.image = image
-  maskDialog.mode = 'black'
   maskDialog.reason = ''
   maskDialog.error = ''
   maskDialog.saving = false
@@ -263,7 +255,7 @@ async function submitMask(): Promise<void> {
   if (!maskDialog.image) return
   if (maskDialog.loading || maskDialog.error) return
   if (regions.value.length === 0) {
-    ElMessage.warning('请先在图片上拖动框选需要涂黑或打马赛克的区域')
+    ElMessage.warning('请先在图片上拖动框选需要打马赛克的区域')
     return
   }
   if (maskDialog.reason.trim().length < REASON_MIN_LENGTH) {
@@ -310,10 +302,9 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="page-card">
-    <h2>图片打码</h2>
+  <div class="image-redaction-panel">
     <p class="muted notice">
-      原图只允许提问学生本人、目标单位经办人与学校管理员查看；管理员可在系统内直接对原图涂抹黑块或打马赛克，
+      原图只允许提问学生本人、目标单位经办人与学校管理员查看；管理员可在系统内直接框选区域打马赛克，
       生成的公开遮挡副本会替换公开版本，原图保留用于追溯。
     </p>
 
@@ -426,19 +417,15 @@ onUnmounted(() => {
 
     <el-dialog
       v-model="maskDialog.visible"
-      title="图片打码（涂黑／马赛克）"
+      title="图片打码（马赛克）"
       width="860px"
       :close-on-click-modal="false"
       @closed="onMaskClosed"
     >
       <p class="muted">
-        在下方原图上按住鼠标拖动框选需要遮挡的区域；可选择“涂黑”或“马赛克”。确认后系统自动生成遮挡副本并保存为公开版本，原图保持不变。
+        在下方原图上按住鼠标拖动框选需要遮挡的区域，系统会自动对框选区域打马赛克。确认后生成遮挡副本并保存为公开版本，原图保持不变。
       </p>
       <div class="mask-toolbar">
-        <el-radio-group v-model="maskDialog.mode" size="small">
-          <el-radio-button value="black">涂黑</el-radio-button>
-          <el-radio-button value="mosaic">马赛克</el-radio-button>
-        </el-radio-group>
         <el-button size="small" :disabled="regions.length === 0" @click="undoRegion">撤销上一处</el-button>
         <el-button size="small" :disabled="regions.length === 0" @click="clearRegions">清空遮挡</el-button>
         <span class="muted">已框选 {{ regions.length }} 处</span>

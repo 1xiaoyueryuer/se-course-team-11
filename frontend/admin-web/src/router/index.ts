@@ -61,9 +61,7 @@ const routes: RouteRecordRaw[] = [
       },
       {
         path: 'image-redaction',
-        name: 'image-redaction',
-        component: () => import('@/views/ImageRedactionView.vue'),
-        meta: { title: '图片打码' },
+        redirect: { name: 'sensitive-findings', query: { tab: 'image' } },
       },
       {
         path: 'messages',

@@ -7,6 +7,9 @@ from fastapi import APIRouter, Header, Response
 from identity_service import service
 from identity_service.deps import CurrentUserDep, SessionDep
 from identity_service.schemas import (
+    HandoffCreateRequest,
+    HandoffExchangeRequest,
+    HandoffOut,
     LoginRequest,
     LogoutRequest,
     RefreshRequest,
@@ -60,6 +63,48 @@ def logout(payload: LogoutRequest, session: SessionDep) -> Response:
     service.logout(session, refresh_token=payload.refresh_token)
     session.commit()
     return Response(status_code=204)
+
+
+@router.post("/handoff", response_model=HandoffOut, summary="创建统一登录跳转授权码")
+def create_handoff(
+    payload: HandoffCreateRequest,
+    session: SessionDep,
+    current: CurrentUserDep,
+    user_agent: UserAgent = None,
+) -> HandoffOut:
+    """统一门户用当前登录态创建一次性短时授权码。"""
+
+    user = service.checked_current_user(session, current=current)
+    code, expires_in = service.create_handoff(
+        session,
+        user=user,
+        target_role=payload.target_role,
+        user_agent=user_agent,
+    )
+    session.commit()
+    return HandoffOut(code=code, expires_in=expires_in)
+
+
+@router.post(
+    "/handoff/exchange",
+    response_model=TokenOut,
+    summary="兑换统一登录跳转授权码",
+)
+def exchange_handoff(
+    payload: HandoffExchangeRequest,
+    session: SessionDep,
+    user_agent: UserAgent = None,
+) -> TokenOut:
+    """目标工作台只允许兑换匹配角色的授权码，成功后授权码立即失效。"""
+
+    user, tokens = service.exchange_handoff(
+        session,
+        code=payload.code,
+        target_role=payload.target_role,
+        user_agent=user_agent,
+    )
+    session.commit()
+    return _token_out(user, tokens)
 
 
 @router.get("/me", response_model=SelfUserOut, summary="当前登录用户")

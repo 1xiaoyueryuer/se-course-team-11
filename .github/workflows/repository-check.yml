@@ -120,3 +120,66 @@ jobs:
       - name: Build admin-web（含 vue-tsc 类型检查）
         working-directory: frontend/admin-web
         run: pnpm build
+
+  auth-web-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: frontend/auth-web/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: frontend/auth-web/pnpm-lock.yaml
+      - name: Install auth-web dependencies
+        working-directory: frontend/auth-web
+        run: pnpm install --frozen-lockfile
+      - name: Build auth-web（含 vue-tsc 类型检查）
+        working-directory: frontend/auth-web
+        run: pnpm build
+
+  student-web-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: frontend/student-web/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: frontend/student-web/pnpm-lock.yaml
+      - name: Install student-web dependencies
+        working-directory: frontend/student-web
+        run: pnpm install --frozen-lockfile
+      - name: Build student-web（含 vue-tsc 类型检查）
+        working-directory: frontend/student-web
+        run: pnpm build
+
+  unit-web-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: frontend/unit-web/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: frontend/unit-web/pnpm-lock.yaml
+      - name: Install unit-web dependencies
+        working-directory: frontend/unit-web
+        run: pnpm install --frozen-lockfile
+      - name: Build unit-web（含 vue-tsc 类型检查）
+        working-directory: frontend/unit-web
+        run: pnpm build

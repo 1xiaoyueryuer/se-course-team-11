@@ -3,16 +3,18 @@ import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
 import { newIdempotencyKey, toApiError } from '@/api/client'
+import { useAuthStore } from '@/stores/auth'
 import SecureImage from '@/components/SecureImage.vue'
 import {
-  addContactRecord, claimConsultation, closeConsultation, fetchUnitConsultation,
-  finalReply, nominateFaq, publishProgress, readPhone, supplementRequest,
+  addContactRecord, addRectification, claimConsultation, closeConsultation,
+  fetchUnitConsultation, finalReply, nominateFaq, publishProgress, readPhone, supplementRequest,
   transferConsultation, withdrawReply,
 } from '@/api/consultation'
 import type { UnitConsultationDetail } from '@/types/api'
 
 const route = useRoute()
 const router = useRouter()
+const auth = useAuthStore()
 const id = Number(route.params.id)
 
 const detail = ref<UnitConsultationDetail | null>(null)
@@ -28,6 +30,10 @@ const replyVisible = ref(false)
 const replyBody = ref('')
 const replyPublicBody = ref('')
 const replySaving = ref(false)
+
+const rectificationVisible = ref(false)
+const rectificationDescription = ref('')
+const rectificationSaving = ref(false)
 
 const transferVisible = ref(false)
 const transferTargetId = ref<number | null>(null)
@@ -53,6 +59,9 @@ const phoneLoading = ref(false)
 
 const canClaim = computed(() => detail.value?.status === 'pending' && !detail.value?.claimed)
 const canAct = computed(() => detail.value?.status === 'processing' || detail.value?.status === 'supervising')
+const canRectify = computed(() => (
+  detail.value?.status === 'closed' && detail.value.claimed_by === auth.user?.user_id
+))
 
 const STATUS_LABELS: Record<string, string> = {
   pending: '待受理', processing: '办理中', supervising: '督办中', closed: '已办结', cancelled: '已取消',
@@ -91,6 +100,29 @@ async function handleReply(): Promise<void> {
     detail.value = await finalReply(detail.value.id, { body: replyBody.value, public_body: replyPublicBody.value || undefined }, newIdempotencyKey())
     replyVisible.value = false; replyBody.value = ''; replyPublicBody.value = ''; ElMessage.success('已答复并办结')
   } catch (error) { ElMessage.error(toApiError(error).message) } finally { replySaving.value = false }
+}
+
+async function handleRectification(): Promise<void> {
+  if (!detail.value || !rectificationDescription.value.trim()) return
+  rectificationSaving.value = true
+  try {
+    await addRectification(
+      detail.value.id,
+      {
+        description: rectificationDescription.value,
+        expected_version: detail.value.row_version,
+      },
+      newIdempotencyKey(),
+    )
+    rectificationVisible.value = false
+    rectificationDescription.value = ''
+    await loadDetail()
+    ElMessage.success('主动整改已提交')
+  } catch (error) {
+    ElMessage.error(toApiError(error).message)
+  } finally {
+    rectificationSaving.value = false
+  }
 }
 
 async function handleTransfer(): Promise<void> {
@@ -196,6 +228,7 @@ async function handleNominate(): Promise<void> {
         <template v-if="detail.final_reply">
           <el-button @click="handleWithdraw">撤销答复</el-button>
         </template>
+        <el-button v-if="canRectify" type="warning" @click="rectificationVisible = true">提交主动整改</el-button>
         <el-button v-if="detail.status === 'closed' && detail.visibility === 'public'" @click="faqVisible = true">標记常见问题</el-button>
         <div v-if="phoneNum" class="muted">电话：{{ phoneNum }}</div>
       </div>
@@ -225,6 +258,24 @@ async function handleNominate(): Promise<void> {
           </el-form-item>
           <el-button type="success" :loading="replySaving" @click="handleReply">提交答复并办结</el-button>
           <el-button @click="replyVisible = false">取消</el-button>
+        </el-form>
+      </el-card>
+
+      <el-card v-if="rectificationVisible" shadow="never" style="margin-bottom: 16px">
+        <template #header>提交主动整改</template>
+        <el-form label-position="top">
+          <el-form-item label="整改说明（2-500 字）">
+            <el-input
+              v-model="rectificationDescription"
+              type="textarea"
+              :rows="4"
+              maxlength="500"
+              show-word-limit
+              placeholder="说明已采取的整改措施和后续安排"
+            />
+          </el-form-item>
+          <el-button type="warning" :loading="rectificationSaving" :disabled="rectificationDescription.trim().length < 2" @click="handleRectification">提交整改</el-button>
+          <el-button @click="rectificationVisible = false">取消</el-button>
         </el-form>
       </el-card>
 
@@ -280,6 +331,17 @@ async function handleNominate(): Promise<void> {
       <el-card v-if="detail.final_reply" shadow="never" style="margin-bottom: 16px">
         <template #header>正式答复</template>
         <div style="white-space: pre-wrap">{{ detail.final_reply }}</div>
+      </el-card>
+
+      <el-card v-if="detail.rectifications.length" shadow="never" style="margin-bottom: 16px">
+        <template #header>整改记录</template>
+        <el-timeline>
+          <el-timeline-item v-for="item in detail.rectifications" :key="item.id" :timestamp="item.created_at" placement="top">
+            <div>第 {{ item.round }} 轮｜{{ item.initiator === 'unit' ? '单位主动整改' : '学生反馈未解决' }}</div>
+            <div style="white-space: pre-wrap; margin-top: 4px">{{ item.description }}</div>
+            <div v-if="item.resolution" class="muted" style="white-space: pre-wrap; margin-top: 4px">处理结果：{{ item.resolution }}</div>
+          </el-timeline-item>
+        </el-timeline>
       </el-card>
 
       <el-card v-if="detail.events.length" shadow="never" style="margin-bottom: 16px">

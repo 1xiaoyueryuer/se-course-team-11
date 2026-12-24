@@ -38,6 +38,26 @@ export async function finalReply(id: number, payload: { body: string; public_bod
   return data
 }
 
+export interface RectificationResult {
+  consultation_id: number
+  rectification_id: number
+  round: number
+  status: string
+}
+
+export async function addRectification(
+  id: number,
+  payload: { description: string; expected_version?: number },
+  key: string,
+): Promise<RectificationResult> {
+  const { data } = await http.post<RectificationResult>(
+    `/api/v1/consultations/${id}/rectifications`,
+    payload,
+    { headers: withIdempotencyKey(key) },
+  )
+  return data
+}
+
 export async function withdrawReply(id: number, key: string): Promise<UnitConsultationDetail> {
   const { data } = await http.post<UnitConsultationDetail>(`/api/v1/consultations/${id}/withdraw-reply`, {}, { headers: withIdempotencyKey(key) })
   return data

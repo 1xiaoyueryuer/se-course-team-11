@@ -70,7 +70,9 @@ HOP_BY_HOP_HEADERS = frozenset(
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(extra="ignore", case_sensitive=False)
+    model_config = SettingsConfigDict(
+        extra="ignore", case_sensitive=False, env_file=".env", env_file_encoding="utf-8"
+    )
 
     identity_base_url: str = Field(default="http://127.0.0.1:8001", validation_alias="IDENTITY_BASE_URL")
     directory_base_url: str = Field(default="http://127.0.0.1:8002", validation_alias="DIRECTORY_BASE_URL")
@@ -82,7 +84,7 @@ class Settings(BaseSettings):
     )
     analytics_base_url: str = Field(default="http://127.0.0.1:8005", validation_alias="ANALYTICS_BASE_URL")
     ai_base_url: str = Field(default="http://127.0.0.1:8006", validation_alias="AI_BASE_URL")
-    upstream_timeout_seconds: float = Field(default=30.0, validation_alias="UPSTREAM_TIMEOUT_SECONDS")
+    upstream_timeout_seconds: float = Field(default=90.0, validation_alias="UPSTREAM_TIMEOUT_SECONDS")
     health_timeout_seconds: float = Field(default=3.0, validation_alias="HEALTH_TIMEOUT_SECONDS")
     max_request_mb: int = Field(default=20, ge=1, le=200, validation_alias="MAX_REQUEST_MB")
     cors_origins: str = DEFAULT_CORS_ORIGINS

@@ -32,3 +32,4 @@ __pycache__/
 *.sqlite
 *.sqlite3
 data/private/
+backend/uploads/

@@ -60,6 +60,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '工作日历与时限' },
       },
       {
+        path: 'analytics',
+        name: 'analytics',
+        component: () => import('@/views/AnalyticsView.vue'),
+        meta: { title: '统计报表' },
+      },
+      {
         path: 'audits',
         name: 'audits',
         component: () => import('@/views/AuditsView.vue'),

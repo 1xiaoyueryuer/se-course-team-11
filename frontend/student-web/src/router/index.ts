@@ -56,8 +56,14 @@ const routes: RouteRecordRaw[] = [
       {
         path: 'ai',
         name: 'ai',
-        component: () => import('@/views/AiAssistantView.vue'),
+        component: () => import('@/views/ChatView.vue'),
         meta: { title: '智能问答' },
+      },
+      {
+        path: 'ai/sources',
+        name: 'ai-sources',
+        component: () => import('@/views/SourcesView.vue'),
+        meta: { title: '来源浏览' },
       },
       {
         path: 'profile',

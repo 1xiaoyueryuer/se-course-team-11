@@ -165,6 +165,8 @@ services:
     environment:
       <<: *service-env
       ANALYTICS_DATABASE_URL: postgresql+psycopg://se_analytics:${SE_SERVICE_PASSWORD:-se_course_dev_password}@db:5432/se_course
+      IDENTITY_BASE_URL: http://identity:8001
+      CONSULTATION_BASE_URL: http://consultation:8003
     ports:
       - "127.0.0.1:8005:8005"
     healthcheck:

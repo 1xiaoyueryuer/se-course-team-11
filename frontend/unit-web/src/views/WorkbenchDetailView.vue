@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
 import { newIdempotencyKey, toApiError } from '@/api/client'
+import SecureImage from '@/components/SecureImage.vue'
 import {
   addContactRecord, claimConsultation, closeConsultation, fetchUnitConsultation,
   finalReply, nominateFaq, publishProgress, readPhone, supplementRequest,
@@ -173,7 +174,7 @@ async function handleNominate(): Promise<void> {
         <template #header>正文</template>
         <div style="white-space: pre-wrap">{{ detail.content }}</div>
         <div v-if="detail.images.length" style="display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap">
-          <el-image v-for="img in detail.images" :key="img.image_id" :src="img.url ?? undefined"
+          <SecureImage v-for="img in detail.images" :key="img.image_id" :src="img.url ?? undefined"
             style="width: 100px; height: 100px; object-fit: cover; border-radius: 4px" fit="cover" />
         </div>
         <div class="muted" style="margin-top: 8px">

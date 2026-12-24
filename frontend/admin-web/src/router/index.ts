@@ -24,6 +24,24 @@ const routes: RouteRecordRaw[] = [
     children: [
       { path: '', redirect: { name: 'accounts' } },
       {
+        path: 'consultations',
+        name: 'consultations',
+        component: () => import('@/views/ConsultationsView.vue'),
+        meta: { title: '咨询处置' },
+      },
+      {
+        path: 'consultations/:id',
+        name: 'consultation-detail',
+        component: () => import('@/views/ConsultationDetailView.vue'),
+        meta: { title: '咨询详情' },
+      },
+      {
+        path: 'faq-approvals',
+        name: 'faq-approvals',
+        component: () => import('@/views/FaqApprovalsView.vue'),
+        meta: { title: '常见问题审批' },
+      },
+      {
         path: 'accounts',
         name: 'accounts',
         component: () => import('@/views/AccountsView.vue'),
@@ -52,6 +70,18 @@ const routes: RouteRecordRaw[] = [
         name: 'audits',
         component: () => import('@/views/AuditsView.vue'),
         meta: { title: '变更审计' },
+      },
+      {
+        path: 'sensitive-findings',
+        name: 'sensitive-findings',
+        component: () => import('@/views/SensitiveFindingsView.vue'),
+        meta: { title: '敏感信息提示' },
+      },
+      {
+        path: 'image-redaction',
+        name: 'image-redaction',
+        component: () => import('@/views/ImageRedactionView.vue'),
+        meta: { title: '图片打码' },
       },
       {
         path: 'messages',

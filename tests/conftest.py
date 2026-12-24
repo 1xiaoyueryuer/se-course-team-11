@@ -228,7 +228,8 @@ def _wait_http(url: str, *, timeout: float, process: subprocess.Popen, label: st
         if process.poll() is not None:
             raise AssertionError(f"{label} 进程提前退出（退出码 {process.returncode}）")
         try:
-            with urllib.request.urlopen(url, timeout=2) as response:
+            # 网关 /healthz 会逐个探测六个上游；Windows 上首次建连较慢，2 秒会导致测试误报。
+            with urllib.request.urlopen(url, timeout=6) as response:
                 if response.status == 200:
                     return
                 last_error = f"HTTP {response.status}"

@@ -176,6 +176,59 @@ def test_me_requires_token_and_returns_no_password(platform: Platform) -> None:
     assert "password" not in me.text
 
 
+def test_student_updates_own_identity_category_from_profile(platform: Platform) -> None:
+    admin = admin_token(platform)
+    created = create_account(
+        platform,
+        admin,
+        role="student",
+        identity_category="本科生",
+        student_no=unique("SN"),
+    )
+    assert created.status_code == 201, created.text
+    username = created.json()["username"]
+    token = login(platform, username, "create-password-123").json()["access_token"]
+
+    updated = httpx.patch(
+        f"{platform.gateway_url}/api/v1/auth/me",
+        headers=auth(token),
+        json={"identity_category": "硕士研究生"},
+        timeout=15,
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["identity_category"] == "硕士研究生"
+    me = httpx.get(f"{platform.gateway_url}/api/v1/auth/me", headers=auth(token), timeout=15)
+    assert me.json()["identity_category"] == "硕士研究生"
+
+    for invalid in ("研究生", "工作人员", ""):
+        bad = httpx.patch(
+            f"{platform.gateway_url}/api/v1/auth/me",
+            headers=auth(token),
+            json={"identity_category": invalid},
+            timeout=15,
+        )
+        assert bad.status_code == 422, bad.text
+        assert "identity_category" in bad.json()["field_errors"]
+
+    extra = httpx.patch(
+        f"{platform.gateway_url}/api/v1/auth/me",
+        headers=auth(token),
+        json={"identity_category": "本科生", "role": "admin"},
+        timeout=15,
+    )
+    assert extra.status_code == 422
+
+    staff_token = login(platform, "staff01", platform.seed_demo_password).json()["access_token"]
+    forbidden = httpx.patch(
+        f"{platform.gateway_url}/api/v1/auth/me",
+        headers=auth(staff_token),
+        json={"identity_category": "本科生"},
+        timeout=15,
+    )
+    assert forbidden.status_code == 403
+    assert forbidden.json()["code"] == "FORBIDDEN_ROLE"
+
+
 @pytest.mark.parametrize("username", ["student01", "staff01"])
 def test_non_admin_roles_are_rejected_on_admin_endpoints(
     platform: Platform, username: str

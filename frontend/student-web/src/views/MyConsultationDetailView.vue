@@ -356,9 +356,13 @@ async function handleEdit(): Promise<void> {
           show-word-limit
           placeholder="补充说明或上传补充材料说明"
         />
-        <el-button style="margin-top: 12px" type="primary" :loading="sending" :disabled="!messageText" @click="handleSendMessage">
-          发送
-        </el-button>
+        <div class="form-action-row" style="margin-top: 12px">
+          <div class="form-action-buttons">
+            <el-button type="primary" :loading="sending" :disabled="!messageText" @click="handleSendMessage">
+              发送
+            </el-button>
+          </div>
+        </div>
       </el-card>
 
       <div>

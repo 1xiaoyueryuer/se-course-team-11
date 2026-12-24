@@ -8,6 +8,7 @@ import logging
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends
+from sqlalchemy import select
 
 from ai_service.deps import InternalDep, SessionDep
 from ai_service.models import IndexEvent, KnowledgeDocument
@@ -31,7 +32,7 @@ def on_publication_changed(
     platform_public 文档；``invalidate`` 将对应文档标记 is_active=False。
     """
     # 幂等
-    existing = session.get(IndexEvent, body.event_id)
+    existing = session.scalar(select(IndexEvent).where(IndexEvent.event_id == body.event_id))
     if existing is not None:
         return {"status": "duplicate", "event_id": body.event_id}
 

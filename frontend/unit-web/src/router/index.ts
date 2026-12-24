@@ -3,7 +3,8 @@ import { setUnauthorizedHandler, tokenStore } from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
 
 const routes: RouteRecordRaw[] = [
-  { path: '/login', name: 'login', component: () => import('@/views/LoginView.vue'), meta: { public: true, title: '单位登录' } },
+  { path: '/login', name: 'login', component: () => import('@/views/LoginRedirectView.vue'), meta: { public: true, title: '统一登录' } },
+  { path: '/auth/callback', name: 'auth-callback', component: () => import('@/views/AuthCallbackView.vue'), meta: { public: true, title: '正在进入单位端' } },
   {
     path: '/',
     component: () => import('@/layouts/UnitLayout.vue'),
@@ -20,7 +21,7 @@ const routes: RouteRecordRaw[] = [
 const router = createRouter({ history: createWebHistory(), routes })
 
 router.beforeEach(async (to) => {
-  document.title = to.meta.title ? `${String(to.meta.title)}｜单位端` : '单位端'
+  document.title = to.meta.title ? `${String(to.meta.title)}｜校园事务通` : '校园事务通'
   if (to.meta.public) return true
   const auth = useAuthStore()
   if (!tokenStore.get()) return { name: 'login', query: to.fullPath === '/' ? {} : { redirect: to.fullPath } }

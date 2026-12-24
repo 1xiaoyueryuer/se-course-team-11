@@ -59,7 +59,10 @@ function statusTag(s: ConsultationStatus): 'info' | 'warning' | 'success' | 'dan
     <el-table v-loading="loading" :data="list" style="width: 100%">
       <el-table-column label="#" width="60">
         <template #default="{ row }: { row: UnitConsultationSummary }">
-          <el-link type="primary" :href="`#/workbench/${row.id}`">{{ row.id }}</el-link>
+          <router-link
+            class="consultation-id-link"
+            :to="{ name: 'workbench-detail', params: { id: row.id } }"
+          >{{ row.id }}</router-link>
         </template>
       </el-table-column>
       <el-table-column label="类型" width="100">
@@ -97,3 +100,14 @@ function statusTag(s: ConsultationStatus): 'info' | 'warning' | 'success' | 'dan
     />
   </div>
 </template>
+
+<style scoped>
+.consultation-id-link {
+  color: var(--el-color-primary);
+  text-decoration: none;
+}
+
+.consultation-id-link:hover {
+  color: var(--el-color-primary-light-3);
+}
+</style>

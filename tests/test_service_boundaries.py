@@ -6,9 +6,12 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import httpx
 import pytest
 import sqlalchemy as sa
+import yaml
 from sqlalchemy.pool import NullPool
 
 DOMAINS = ("identity", "directory", "consultation", "notification", "analytics", "ai")
@@ -18,9 +21,22 @@ TABLED_DOMAINS = tuple(domain for domain in DOMAINS if domain != "analytics")
 
 PAIRS = tuple((owner, other) for owner in DOMAINS for other in DOMAINS if owner != other)
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
 
 def _engine(url: str) -> sa.Engine:
     return sa.create_engine(url, poolclass=NullPool)
+
+
+def test_compose_wires_consultation_upstream_urls() -> None:
+    """容器内不能回落到 127.0.0.1 的默认上游地址，否则提交和办理都会 503。"""
+
+    compose = yaml.safe_load(
+        (REPO_ROOT / "deploy/compose/docker-compose.yml").read_text(encoding="utf-8")
+    )
+    environment = compose["services"]["consultation"]["environment"]
+    assert environment["IDENTITY_BASE_URL"] == "http://identity:8001"
+    assert environment["DIRECTORY_BASE_URL"] == "http://directory:8002"
 
 
 @pytest.mark.parametrize("domain", DOMAINS)

@@ -201,6 +201,8 @@ def _run_seed(env: dict[str, str], module: str) -> str:
 
 
 def _seed_all(env: dict[str, str]) -> None:
+    # 身份种子要把预置经办人员绑定到目录单位，所以先种子化目录。
+    _run_seed(env, "directory_service.seed")
     _run_seed(
         {
             **env,
@@ -209,7 +211,6 @@ def _seed_all(env: dict[str, str]) -> None:
         },
         "identity_service.seed",
     )
-    _run_seed(env, "directory_service.seed")
 
 
 def _start_process(command: list[str], env: dict[str, str], log_path: Path) -> subprocess.Popen:

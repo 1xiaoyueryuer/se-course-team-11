@@ -31,6 +31,15 @@ async function submit(): Promise<void> {
       await ElMessageBox.alert('该账号不是单位经办人，无法进入单位端。', '无法登录', { type: 'warning' })
       return
     }
+    if (auth.user?.unit_id == null) {
+      await auth.logout()
+      await ElMessageBox.alert(
+        '该经办人员账号尚未分配单位，请联系学校管理员在账号管理中设置所属单位后再登录。',
+        '无法进入单位端',
+        { type: 'warning' },
+      )
+      return
+    }
     ElMessage.success('登录成功')
     await router.replace(redirectTarget.value)
   } catch (error) {

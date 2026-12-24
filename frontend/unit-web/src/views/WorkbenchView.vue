@@ -6,7 +6,7 @@ import { fetchUnitConsultations } from '@/api/consultation'
 import type { ConsultationStatus, UnitConsultationSummary, Page } from '@/types/api'
 
 const STATUS_LABELS: Record<ConsultationStatus | '', string> = {
-  '': '全部', pending: '待受理', processing: '办理中', supervising: '办理中', closed: '已办结', cancelled: '已取消',
+  '': '全部', pending: '待受理', processing: '办理中', supervising: '督办中', closed: '已办结', cancelled: '已取消',
 }
 const TYPES: Record<string, string> = {
   consultation: '事务咨询', suggestion: '意见建议', complaint: '投诉举报', repair: '报修建议',
@@ -39,7 +39,7 @@ async function loadPage(): Promise<void> {
 function search(): void { page.value = 1; void loadPage() }
 function pageChanged(): void { void loadPage() }
 function statusTag(s: ConsultationStatus): 'info' | 'warning' | 'success' | 'danger' | '' {
-  if (s === 'pending') return 'warning'; if (s === 'closed') return 'success'; return ''
+  if (s === 'pending') return 'warning'; if (s === 'supervising') return 'danger'; if (s === 'closed') return 'success'; return ''
 }
 </script>
 

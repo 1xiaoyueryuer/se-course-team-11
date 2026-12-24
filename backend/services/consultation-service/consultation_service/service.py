@@ -28,6 +28,7 @@ PROCESSING = "processing"
 SUPERVISING = "supervising"
 CLOSED = "closed"
 CANCELLED = "cancelled"
+BEIJING = timezone(timedelta(hours=8))
 
 # 学生可见的事件在无法给出 public_body 时用固定文案，避免把内部说明带出去。
 STUDENT_EVENT_TEXT = {
@@ -53,6 +54,19 @@ EVALUATION_KIND_FOLLOW_UP = "follow_up"
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _normalize_at(value: datetime | None) -> datetime:
+    """统一内部时间参数：无时区按 UTC；所有判定再换算成北京时间日期。"""
+
+    value = value or _now()
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _beijing_date(value: datetime) -> date:
+    return value.astimezone(BEIJING).date()
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -128,6 +142,9 @@ def _outbox(
                 "status": consultation.status,
                 "visibility": consultation.visibility,
                 "row_version": consultation.row_version,
+                # notification 需要收件人和办结周期；均为内部数字 ID／时间，不含学号与电话。
+                "student_id": consultation.student_id,
+                "closed_at": _iso(consultation.closed_at),
                 **(payload or {}),
             },
         )
@@ -213,12 +230,18 @@ def _student_phone(identity: InternalClient, student_id: int) -> str | None:
     return data.get("phone")
 
 
-def compute_stage_due(directory: InternalClient, *, start: date) -> date:
-    """按目录的工作日历与当前时限版本算阶段到期日（自开始日的下一个工作日起算）。"""
+def compute_stage_due(directory: InternalClient, *, start: date) -> tuple[date, int]:
+    """按目录的工作日历与当前时限版本算阶段到期日与规则版本。
+
+    到期日是允许办理的最后一个工作日：从开始日的下一个工作日开始数满 ``workdays`` 天。
+    超时判定使用北京时间，严格晚于该日期才算已超时。
+    """
 
     settings = directory.get_json("/internal/deadline-settings")
     try:
-        workdays = int(settings["current"]["workdays"])
+        current = settings["current"]
+        workdays = int(current["workdays"])
+        rule_version = int(current["version"])
     except (KeyError, TypeError, ValueError) as error:  # pragma: no cover - 依赖契约被破坏
         raise AppError(ErrorCode.SERVICE_UNAVAILABLE, "答复时限设置不可用") from error
     window = directory.get_json(
@@ -236,8 +259,45 @@ def compute_stage_due(directory: InternalClient, *, start: date) -> date:
         if day["is_workday"]:
             remaining -= 1
             if remaining <= 0:
-                return day_date
+                return day_date, rule_version
     raise AppError(ErrorCode.SERVICE_UNAVAILABLE, "工作日历不足以计算答复期限")
+
+
+def _start_stage(
+    consultation: models.Consultation,
+    directory: InternalClient,
+    *,
+    at: datetime | None = None,
+) -> None:
+    """开始（首次）或重启（已有计时）一个办理阶段，并保存当时规则版本。"""
+
+    started_at = at or _now()
+    due_at, rule_version = compute_stage_due(
+        directory, start=_beijing_date(started_at)
+    )
+    consultation.stage_no = (consultation.stage_no or 0) + 1
+    consultation.stage_started_at = started_at
+    consultation.stage_due_at = due_at
+    consultation.stage_rule_version = rule_version
+
+
+def _resolve_supervisions(
+    session: Session, consultation_id: int, *, at: datetime | None = None
+) -> None:
+    """有效进展、答复或结束时关闭尚未结束的督办记录。"""
+
+    rows = session.scalars(
+        select(models.Supervision)
+        .where(
+            models.Supervision.consultation_id == consultation_id,
+            models.Supervision.status == "open",
+        )
+        .with_for_update()
+    )
+    resolved_at = at or _now()
+    for row in rows:
+        row.status = "resolved"
+        row.resolved_at = resolved_at
 
 
 # ---------------------------------------------------------------- 附件
@@ -401,7 +461,12 @@ def student_status(consultation: models.Consultation) -> str:
     return PROCESSING if consultation.status == SUPERVISING else consultation.status
 
 
-def _summary(consultation: models.Consultation, *, include_claimed: bool) -> dict[str, Any]:
+def _summary(
+    consultation: models.Consultation,
+    *,
+    include_claimed: bool,
+    student_view: bool = False,
+) -> dict[str, Any]:
     data = {
         "id": consultation.id,
         "type": consultation.type,
@@ -409,7 +474,7 @@ def _summary(consultation: models.Consultation, *, include_claimed: bool) -> dic
         "topic_name": consultation.topic_name,
         "unit_id": consultation.unit_id,
         "unit_name": consultation.unit_name,
-        "status": consultation.status,
+        "status": student_status(consultation) if student_view else consultation.status,
         "student_status": student_status(consultation),
         "visibility": consultation.visibility,
         "claimed": consultation.claimed_by is not None,
@@ -558,6 +623,9 @@ def detail_view(
         }
     )
     if viewer == "owner":
+        # 学生不得看到内部“督办中”和督办计时细节；列表与详情保持一致。
+        data["status"] = student_status(consultation)
+        data["stage_due_at"] = None
         data["phone"] = consultation.phone_snapshot
         data["student_id"] = consultation.student_id
         return data
@@ -658,6 +726,199 @@ def list_public_projections(session: Session, *, limit: int = 50) -> list[dict[s
         }
         for row in rows
     ]
+
+
+# ---------------------------------------------------------------- F05 超时、督办与 outbox
+
+
+def due_consultations(
+    session: Session,
+    *,
+    at: datetime | None = None,
+    rule_version: int | None = None,
+    limit: int = 100,
+    after_id: int = 0,
+) -> dict[str, Any]:
+    """返回已超过当前阶段时限、仍可转督办中的咨询（最小投影）。"""
+
+    at_utc = _normalize_at(at)
+    at_date = _beijing_date(at_utc)
+    query = select(models.Consultation).where(
+        models.Consultation.status == PROCESSING,
+        models.Consultation.claimed_by.is_not(None),
+        models.Consultation.stage_due_at.is_not(None),
+        models.Consultation.stage_due_at < at_date,
+    )
+    if rule_version is not None:
+        query = query.where(models.Consultation.stage_rule_version == rule_version)
+    if after_id:
+        # 按咨询 ID 的游标分页，worker 可继续扫描全部超时项，不被已失败的任务阻塞。
+        query = query.where(models.Consultation.id > after_id)
+    rows = list(
+        session.scalars(
+            query.order_by(models.Consultation.id.asc()).limit(limit)
+        )
+    )
+    return {
+        "at": _iso(at_utc),
+        "rule_version": rule_version,
+        "items": [
+            {
+                "consultation_id": row.id,
+                "unit_id": row.unit_id,
+                "claimed_by": row.claimed_by,
+                "status": row.status,
+                "stage_no": row.stage_no,
+                "stage_started_at": _iso(row.stage_started_at),
+                "stage_due_at": row.stage_due_at.isoformat()
+                if row.stage_due_at
+                else None,
+                "rule_version": row.stage_rule_version,
+                "first_reply_at": _iso(row.first_reply_at),
+            }
+            for row in rows
+        ],
+        "count": len(rows),
+    }
+
+
+def _supervision_view(
+    row: models.Supervision,
+    *,
+    consultation: models.Consultation,
+    created: bool,
+) -> dict[str, Any]:
+    return {
+        "supervision_id": row.id,
+        "consultation_id": row.consultation_id,
+        "trigger_type": row.trigger_type,
+        "rule_version": row.rule_version,
+        "stage_no": row.stage_no,
+        "due_at": row.due_at.isoformat(),
+        "status": row.status,
+        "created": created,
+        "consultation_status": consultation.status,
+        "created_at": _iso(row.created_at),
+    }
+
+
+def auto_supervise(
+    session: Session,
+    *,
+    consultation_id: int,
+    stage_no: int,
+    rule_version: int,
+    at: datetime | None = None,
+) -> dict[str, Any]:
+    """超时受理：幂等创建自动督办，并把咨询主状态原子转为督办中。"""
+
+    at_utc = _normalize_at(at)
+    consultation = _consultation_or_404(session, consultation_id, for_update=True)
+    dedup_key = f"{consultation_id}:{rule_version}:{stage_no}"
+    existing = session.scalars(
+        select(models.Supervision).where(models.Supervision.dedup_key == dedup_key)
+    ).one_or_none()
+    if existing is not None:
+        # 重复扫描／重试直接返回原记录，不改状态、不再写事件。
+        return _supervision_view(existing, consultation=consultation, created=False)
+
+    if consultation.status != PROCESSING:
+        raise AppError(ErrorCode.CONFLICT, "咨询当前状态不允许自动督办")
+    if consultation.claimed_by is None:
+        raise AppError(ErrorCode.CONFLICT, "咨询尚无当前经办人，不能自动督办")
+    if (
+        consultation.stage_no != stage_no
+        or consultation.stage_rule_version != rule_version
+    ):
+        raise AppError(ErrorCode.CONFLICT, "阶段已前进或时限规则已变更，请重新扫描")
+    if (
+        consultation.stage_due_at is None
+        or _beijing_date(at_utc) <= consultation.stage_due_at
+    ):
+        raise AppError(ErrorCode.CONFLICT, "当前阶段尚未超过时限")
+
+    now = _now()
+    supervision = models.Supervision(
+        consultation_id=consultation.id,
+        trigger_type="timeout",
+        rule_version=rule_version,
+        stage_no=stage_no,
+        due_at=consultation.stage_due_at,
+        status="open",
+        dedup_key=dedup_key,
+    )
+    session.add(supervision)
+    session.flush()
+    consultation.status = SUPERVISING
+    _bump(consultation)
+    _event(
+        session,
+        consultation=consultation,
+        event_type="supervision",
+        actor=None,
+        body=f"阶段超时，自动督办 #{supervision.id}",
+        visibility="internal",
+        payload={
+            "supervision_id": supervision.id,
+            "rule_version": rule_version,
+            "stage_no": stage_no,
+            "due_at": consultation.stage_due_at.isoformat(),
+        },
+    )
+    _outbox(
+        session,
+        event_type="supervision.created.v1",
+        consultation=consultation,
+        payload={
+            "supervision_id": supervision.id,
+            "rule_version": rule_version,
+            "stage_no": stage_no,
+            "trigger_type": "timeout",
+        },
+    )
+    session.flush()
+    session.refresh(supervision)
+    return _supervision_view(supervision, consultation=consultation, created=True)
+
+
+def pending_outbox_events(session: Session, *, limit: int = 100) -> dict[str, Any]:
+    """notification 消费者读取尚未确认的 outbox 事件。"""
+
+    rows = list(
+        session.scalars(
+            select(models.OutboxEvent)
+            .where(models.OutboxEvent.notification_consumed_at.is_(None))
+            .order_by(models.OutboxEvent.id.asc())
+            .limit(limit)
+        )
+    )
+    return {
+        "items": [
+            {
+                "id": row.id,
+                "event_type": row.event_type,
+                "aggregate_id": row.aggregate_id,
+                "payload": row.payload,
+                "occurred_at": _iso(row.occurred_at),
+            }
+            for row in rows
+        ],
+        "count": len(rows),
+    }
+
+
+def ack_outbox_event(session: Session, *, event_id: int) -> dict[str, Any]:
+    row = session.scalars(
+        select(models.OutboxEvent)
+        .where(models.OutboxEvent.id == event_id)
+        .with_for_update()
+    ).one_or_none()
+    if row is None:
+        raise AppError(ErrorCode.NOT_FOUND, "outbox 事件不存在")
+    if row.notification_consumed_at is None:
+        row.notification_consumed_at = _now()
+    session.flush()
+    return {"event_id": row.id, "consumed": True}
 
 
 # ---------------------------------------------------------------- 学生动作
@@ -841,14 +1102,31 @@ def list_my_consultations(
     query = select(models.Consultation).where(models.Consultation.student_id == actor.id)
     if status:
         _validate_status(status)
-        query = query.where(models.Consultation.status == status)
+        if status == SUPERVISING:
+            # 学生端不存在“督办中”状态，也不允许通过筛选枚举内部督办中的咨询。
+            raise AppError(
+                ErrorCode.VALIDATION_FAILED,
+                "状态取值不合法",
+                field_errors={"status": "取值不合法"},
+            )
+        if status == PROCESSING:
+            # 学生看到“处理中”包含内部的处理中与督办中。
+            query = query.where(
+                models.Consultation.status.in_((PROCESSING, SUPERVISING))
+            )
+        else:
+            query = query.where(models.Consultation.status == status)
     total = session.scalar(select(func.count()).select_from(query.subquery())) or 0
     rows = session.scalars(
         query.order_by(models.Consultation.updated_at.desc(), models.Consultation.id.desc())
         .offset(params.offset)
         .limit(params.limit)
     )
-    return build_page([_summary(row, include_claimed=False) for row in rows], params, total)
+    return build_page(
+        [_summary(row, include_claimed=False, student_view=True) for row in rows],
+        params,
+        total,
+    )
 
 
 def my_detail(
@@ -1056,8 +1334,7 @@ def claim(
     consultation.status = PROCESSING
     consultation.claimed_by = actor.id
     consultation.claimed_at = _now()
-    consultation.stage_started_at = consultation.claimed_at
-    consultation.stage_due_at = compute_stage_due(directory, start=consultation.claimed_at.date())
+    _start_stage(consultation, directory, at=consultation.claimed_at)
     _bump(consultation)
     _event(
         session,
@@ -1104,8 +1381,12 @@ def transfer(
         consultation.unit_name = target.get("unit_name") or consultation.unit_name
     consultation.claimed_by = payload.target_user_id
     consultation.claimed_at = _now()
-    consultation.stage_started_at = consultation.claimed_at
-    consultation.stage_due_at = compute_stage_due(directory, start=consultation.claimed_at.date())
+    # 转办换了当前经办人，阶段时限从新经办人接手时重新起算。
+    _start_stage(consultation, directory, at=consultation.claimed_at)
+    if consultation.status == SUPERVISING:
+        # 新阶段重新开始办理，不再停留在上一阶段的督办中。
+        consultation.status = PROCESSING
+        _resolve_supervisions(session, consultation.id, at=consultation.claimed_at)
     _bump(consultation)
     _event(
         session,
@@ -1142,15 +1423,27 @@ def supplement_request(
 
 
 def publish_progress(
-    session: Session, *, actor: CurrentUser, consultation_id: int, payload
+    session: Session,
+    *,
+    actor: CurrentUser,
+    consultation_id: int,
+    payload,
+    directory: InternalClient,
 ) -> dict[str, Any]:
     consultation = _load_for_actor(session, consultation_id, actor, for_update=True)
     _require_handler(consultation, actor)
     _require_open_for_handling(consultation)
     _check_expected(consultation, payload.expected_version)
+    now = _now()
     if consultation.status == SUPERVISING:
-        # 有效进展后按规则回到处理中；督办状态的自动升级由 M4 通知服务负责。
+        # 有效进展后按规则回到处理中。
         consultation.status = PROCESSING
+    if consultation.first_reply_at is None:
+        # 阶段进展计入首次回复。
+        consultation.first_reply_at = now
+    _resolve_supervisions(session, consultation.id, at=now)
+    # 阶段完成，下一阶段从本次进展开始重新计时（同一咨询后续仍可再次超时）。
+    _start_stage(consultation, directory, at=now)
     _bump(consultation)
     _event(
         session,
@@ -1178,6 +1471,7 @@ def final_reply(
         consultation.first_reply_at = _now()
     consultation.status = CLOSED
     consultation.closed_at = _now()
+    _resolve_supervisions(session, consultation.id, at=consultation.closed_at)
     unresolved = session.scalars(
         select(models.Rectification)
         .where(
@@ -1212,7 +1506,12 @@ def final_reply(
 
 
 def withdraw_reply(
-    session: Session, *, actor: CurrentUser, consultation_id: int, payload
+    session: Session,
+    *,
+    actor: CurrentUser,
+    consultation_id: int,
+    payload,
+    directory: InternalClient,
 ) -> dict[str, Any]:
     consultation = _load_for_actor(session, consultation_id, actor, for_update=True)
     _require_handler(consultation, actor)
@@ -1223,6 +1522,8 @@ def withdraw_reply(
     consultation.final_reply = None
     consultation.status = PROCESSING
     consultation.closed_at = None
+    # 重新进入办理，按新阶段重新计时。
+    _start_stage(consultation, directory)
     _bump(consultation)
     _event(
         session,
@@ -1383,12 +1684,10 @@ def add_rectification(
     )
     session.add(rectification)
     if consultation.status == CLOSED:
+        now = _now()
         consultation.status = PROCESSING
         consultation.closed_at = None
-        consultation.stage_started_at = _now()
-        consultation.stage_due_at = compute_stage_due(
-            directory, start=consultation.stage_started_at.date()
-        )
+        _start_stage(consultation, directory, at=now)
     _bump(consultation)
     _event(
         session,
@@ -1427,6 +1726,7 @@ def confirm_resolved(
         raise AppError(ErrorCode.CONFLICT, "办理单位尚未答复整改，不能确认已解决")
     consultation.status = CLOSED
     consultation.closed_at = _now()
+    _resolve_supervisions(session, consultation.id, at=consultation.closed_at)
     _bump(consultation)
     _event(
         session,
@@ -1459,6 +1759,7 @@ def close_consultation(
         raise AppError(ErrorCode.CONFLICT, "学生反馈未解决，暂不能关闭")
     consultation.status = CLOSED
     consultation.closed_at = consultation.closed_at or _now()
+    _resolve_supervisions(session, consultation.id, at=_now())
     _bump(consultation)
     _event(
         session,
@@ -1531,8 +1832,8 @@ def assign(
     consultation.claimed_by = payload.target_user_id
     consultation.claimed_at = _now()
     consultation.status = PROCESSING
-    consultation.stage_started_at = consultation.claimed_at
-    consultation.stage_due_at = compute_stage_due(directory, start=consultation.claimed_at.date())
+    _start_stage(consultation, directory, at=consultation.claimed_at)
+    _resolve_supervisions(session, consultation.id, at=consultation.claimed_at)
     _bump(consultation)
     _event(
         session,
@@ -1592,6 +1893,7 @@ def direct_close(
     _check_expected(consultation, payload.expected_version)
     consultation.status = CLOSED
     consultation.closed_at = _now()
+    _resolve_supervisions(session, consultation.id, at=consultation.closed_at)
     _bump(consultation)
     _event(
         session,
@@ -1618,6 +1920,7 @@ def void_consultation(
     _check_expected(consultation, payload.expected_version)
     consultation.status = CANCELLED
     consultation.cancelled_at = _now()
+    _resolve_supervisions(session, consultation.id, at=consultation.cancelled_at)
     _bump(consultation)
     _event(
         session,

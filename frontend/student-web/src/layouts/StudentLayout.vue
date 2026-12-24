@@ -1,12 +1,15 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
 import { useAuthStore } from '@/stores/auth'
+import { useMessageStore } from '@/stores/messages'
 
 const auth = useAuthStore()
+const messageStore = useMessageStore()
 const router = useRouter()
+let timer: number | undefined
 
 const displayName = computed(() => auth.user?.display_name ?? '同学')
 const avatarText = computed(() => displayName.value.slice(0, 1))
@@ -15,8 +18,18 @@ function goProfile(): void {
   void router.push({ name: 'profile' })
 }
 
+onMounted(() => {
+  void messageStore.refreshUnread()
+  timer = window.setInterval(() => void messageStore.refreshUnread(), 30000)
+})
+
+onUnmounted(() => {
+  if (timer !== undefined) window.clearInterval(timer)
+})
+
 async function handleLogout(): Promise<void> {
   await auth.logout()
+  messageStore.reset()
   ElMessage.success('已退出登录')
   await router.replace({ name: 'login' })
 }
@@ -31,6 +44,16 @@ async function handleLogout(): Promise<void> {
         <el-menu-item index="ai" :route="{ name: 'ai' }">智能问答</el-menu-item>
         <el-menu-item index="submit" :route="{ name: 'submit' }">发起咨询</el-menu-item>
         <el-menu-item index="mine" :route="{ name: 'mine' }">我的咨询</el-menu-item>
+        <el-menu-item index="messages" :route="{ name: 'messages' }">
+          <span class="message-entry">
+            消息中心
+            <el-badge
+              :value="messageStore.unread"
+              :hidden="messageStore.unread === 0 || messageStore.loadError"
+              :max="99"
+            />
+          </span>
+        </el-menu-item>
       </el-menu>
       <div class="account">
         <el-avatar
@@ -76,6 +99,12 @@ async function handleLogout(): Promise<void> {
 .menu {
   flex: 1;
   border-bottom: none;
+}
+
+.message-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .account {

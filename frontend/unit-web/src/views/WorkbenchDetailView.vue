@@ -54,7 +54,7 @@ const canClaim = computed(() => detail.value?.status === 'pending' && !detail.va
 const canAct = computed(() => detail.value?.status === 'processing' || detail.value?.status === 'supervising')
 
 const STATUS_LABELS: Record<string, string> = {
-  pending: '待受理', processing: '办理中', supervising: '办理中', closed: '已办结', cancelled: '已取消',
+  pending: '待受理', processing: '办理中', supervising: '督办中', closed: '已办结', cancelled: '已取消',
 }
 const METHODS: Record<string, string> = {
   phone: '电话', sms: '短信', email: '邮件', onsite: '现场', other: '其他',
@@ -151,7 +151,7 @@ async function handleNominate(): Promise<void> {
     <template v-if="detail">
       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px">
         <h2>咨询 #{{ detail.id }}｜{{ detail.topic_name }}</h2>
-        <el-tag>{{ STATUS_LABELS[detail.status] ?? detail.status }}</el-tag>
+        <el-tag :type="detail.status === 'supervising' ? 'danger' : ''">{{ STATUS_LABELS[detail.status] ?? detail.status }}</el-tag>
       </div>
 
       <el-alert v-if="actionError" :title="actionError" type="error" :closable="false" style="margin-bottom: 12px" />

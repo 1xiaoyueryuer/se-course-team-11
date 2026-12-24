@@ -72,6 +72,12 @@ class Consultation(Base):
     first_reply_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     stage_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     stage_due_at: Mapped[date | None] = mapped_column(Date)
+    # 每次开始或重启一个办理阶段加 1；与规则版本一起作为自动督办去重标识。
+    stage_no: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    # 阶段开始时采用的时限规则版本，之后修改默认时限不追溯旧阶段。
+    stage_rule_version: Mapped[int | None] = mapped_column(Integer)
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     redacted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -285,3 +291,35 @@ class OutboxEvent(Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # notification 消费者自己的确认标记；其他消费者后续使用各自的确认位置。
+    notification_consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Supervision(Base):
+    """自动督办业务记录：由 consultation 在超时转督办中时原子创建。"""
+
+    __tablename__ = "supervisions"
+    __table_args__ = (
+        CheckConstraint(
+            _in_list("trigger_type", ("timeout",)), name="ck_supervisions_trigger_type"
+        ),
+        CheckConstraint(
+            _in_list("status", ("open", "resolved")), name="ck_supervisions_status"
+        ),
+        UniqueConstraint("dedup_key", name="uq_supervisions_dedup_key"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    consultation_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("consultations.id", ondelete="CASCADE"), nullable=False
+    )
+    trigger_type: Mapped[str] = mapped_column(String(16), nullable=False, default="timeout")
+    rule_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    stage_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    due_at: Mapped[date] = mapped_column(Date, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="open")
+    dedup_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )

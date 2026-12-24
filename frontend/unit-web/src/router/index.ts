@@ -12,6 +12,7 @@ const routes: RouteRecordRaw[] = [
       { path: '', redirect: { name: 'workbench' } },
       { path: 'workbench', name: 'workbench', component: () => import('@/views/WorkbenchView.vue'), meta: { title: '工作台' } },
       { path: 'workbench/:id', name: 'workbench-detail', component: () => import('@/views/WorkbenchDetailView.vue'), meta: { title: '咨询详情' } },
+      { path: 'messages', name: 'messages', component: () => import('@/views/MessagesView.vue'), meta: { title: '消息中心' } },
     ],
   },
   { path: '/forbidden', name: 'forbidden', component: () => import('@/views/ForbiddenView.vue'), meta: { public: true, title: '无权访问' } },

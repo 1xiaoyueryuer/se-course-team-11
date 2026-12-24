@@ -25,6 +25,7 @@ from identity_service.schemas import (
     AdminUserOut,
     PhoneOut,
     ProjectionOut,
+    ProjectionListOut,
     SelfUserOut,
     UserCreateRequest,
     UserUpdateRequest,
@@ -632,6 +633,20 @@ def list_audits(session: Session, *, user_id: int, params: PageParams) -> dict:
 
 def projection(session: Session, *, user_id: int) -> ProjectionOut:
     return projection_view(_find_user(session, user_id))
+
+
+def active_admins(session: Session) -> ProjectionListOut:
+    """通知收件人查询：只返回启用管理员的最小投影，不含电话与口令摘要。"""
+
+    users = session.scalars(
+        select(User)
+        .where(User.role == "admin", User.is_active.is_(True))
+        .order_by(User.id.asc())
+    ).all()
+    return ProjectionListOut(
+        items=[projection_view(user) for user in users],
+        count=len(users),
+    )
 
 
 def phone_projection(session: Session, *, user_id: int) -> PhoneOut:

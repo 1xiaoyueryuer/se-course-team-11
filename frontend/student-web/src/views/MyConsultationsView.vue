@@ -4,13 +4,13 @@ import { ElMessage } from 'element-plus'
 
 import { toApiError } from '@/api/client'
 import { fetchMyConsultations } from '@/api/consultation'
+import { useMessageStore } from '@/stores/messages'
 import type { ConsultationStatus, ConsultationSummary, Page } from '@/types/api'
 
-const STATUS_LABELS: Record<ConsultationStatus | '', string> = {
+const STATUS_LABELS: Record<string, string> = {
   '': '全部',
   pending: '待受理',
   processing: '办理中',
-  supervising: '办理中',
   closed: '已办结',
   cancelled: '已取消',
 }
@@ -23,6 +23,7 @@ const TYPES: Record<string, string> = {
 }
 
 const list = ref<ConsultationSummary[]>([])
+const messageStore = useMessageStore()
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(20)
@@ -31,7 +32,7 @@ const keyword = ref('')
 const loading = ref(false)
 
 onMounted(async () => {
-  await loadPage()
+  await Promise.all([loadPage(), messageStore.refreshUnread()])
 })
 
 async function loadPage(): Promise<void> {
@@ -72,6 +73,18 @@ function statusTag(s: ConsultationStatus): 'info' | 'warning' | 'success' | 'dan
 <template>
   <div class="page-card">
     <h2>我的咨询</h2>
+    <el-alert
+      v-if="messageStore.unread > 0"
+      type="success"
+      :closable="false"
+      show-icon
+      style="margin-bottom: 12px"
+    >
+      <template #title>
+        你有 {{ messageStore.unread }} 条未读的办结通知，
+        <router-link :to="{ name: 'messages' }">前往消息中心查看</router-link>
+      </template>
+    </el-alert>
     <div class="toolbar">
       <el-select v-model="status" style="width: 140px" @change="search">
         <el-option

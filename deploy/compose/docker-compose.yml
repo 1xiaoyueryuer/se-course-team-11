@@ -148,6 +148,13 @@ services:
     environment:
       <<: *service-env
       NOTIFICATION_DATABASE_URL: postgresql+psycopg://se_notification:${SE_SERVICE_PASSWORD:-se_course_dev_password}@db:5432/se_course
+      # 超时扫描与 outbox 消费走内部接口；不注入时容器内会回落到 127.0.0.1。
+      CONSULTATION_BASE_URL: http://consultation:8003
+      IDENTITY_BASE_URL: http://identity:8001
+      NOTIFICATION_WORKER_ENABLED: "true"
+      NOTIFICATION_WORKER_INTERVAL_SECONDS: ${NOTIFICATION_WORKER_INTERVAL_SECONDS:-30}
+      NOTIFICATION_WORKER_MAX_ATTEMPTS: ${NOTIFICATION_WORKER_MAX_ATTEMPTS:-5}
+      NOTIFICATION_WORKER_BASE_BACKOFF_SECONDS: ${NOTIFICATION_WORKER_BASE_BACKOFF_SECONDS:-30}
     ports:
       - "127.0.0.1:8004:8004"
     healthcheck:

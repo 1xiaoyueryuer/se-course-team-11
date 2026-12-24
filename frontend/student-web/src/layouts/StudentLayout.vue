@@ -22,6 +22,7 @@ function goProfile(): void {
 const activeMenu = computed(() => {
   if (route.name === 'mine-detail') return 'mine'
   if (route.name === 'public-detail') return 'public'
+  if (route.name === 'ai-sources') return 'ai'
   return route.name as string
 })
 

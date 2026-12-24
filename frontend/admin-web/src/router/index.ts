@@ -24,6 +24,24 @@ const routes: RouteRecordRaw[] = [
     children: [
       { path: '', redirect: { name: 'accounts' } },
       {
+        path: 'consultations',
+        name: 'consultations',
+        component: () => import('@/views/ConsultationsView.vue'),
+        meta: { title: '咨询处置' },
+      },
+      {
+        path: 'consultations/:id',
+        name: 'consultation-detail',
+        component: () => import('@/views/ConsultationDetailView.vue'),
+        meta: { title: '咨询详情' },
+      },
+      {
+        path: 'faq-approvals',
+        name: 'faq-approvals',
+        component: () => import('@/views/FaqApprovalsView.vue'),
+        meta: { title: '常见问题审批' },
+      },
+      {
         path: 'accounts',
         name: 'accounts',
         component: () => import('@/views/AccountsView.vue'),

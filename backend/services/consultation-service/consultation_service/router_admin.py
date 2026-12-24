@@ -39,6 +39,18 @@ def list_admin_consultations(
     )
 
 
+@router.get("/admin/consultations/{consultation_id}", summary="管理员查看单条咨询完整详情")
+def admin_consultation_detail(
+    consultation_id: int,
+    session: SessionDep,
+    actor: AdminActorDep,
+    identity: IdentityDep,
+) -> dict:
+    return service.admin_detail(
+        session, actor=actor, consultation_id=consultation_id, identity=identity
+    )
+
+
 @router.post("/admin/consultations/{consultation_id}/assign", summary="分派未认领咨询")
 def assign(
     consultation_id: int,

@@ -1744,6 +1744,19 @@ def unit_detail(
     )
 
 
+def admin_detail(
+    session: Session, *, actor: CurrentUser, consultation_id: int, identity: InternalClient
+) -> dict[str, Any]:
+    """学校管理员查看单条咨询完整原文与办理记录（包含受限电话与内部时间线）。"""
+
+    if actor.role != "admin":
+        raise AppError(ErrorCode.FORBIDDEN_ROLE, "只有学校管理员可以查看咨询完整详情")
+    consultation = _consultation_or_404(session, consultation_id)
+    return detail_view(
+        session, consultation, viewer="admin", actor=actor, identity=identity
+    )
+
+
 def claim(
     session: Session, *, actor: CurrentUser, consultation_id: int, payload, directory: InternalClient
 ) -> dict[str, Any]:

@@ -41,6 +41,18 @@ export async function listUsers(query: UserQuery): Promise<Page<AdminUser>> {
   return data
 }
 
+/** 读取全部经办人员（含已停用，供管理员处置台展示姓名；分派下拉只使用启用且有单位者）。 */
+export async function listAllStaff(): Promise<AdminUser[]> {
+  const items: AdminUser[] = []
+  let page = 1
+  while (true) {
+    const result = await listUsers({ role: 'staff', page, page_size: 100 })
+    items.push(...result.items)
+    if (items.length >= result.total || result.items.length === 0) return items
+    page += 1
+  }
+}
+
 export async function getUser(userId: number): Promise<AdminUserDetail> {
   const { data } = await http.get<AdminUserDetail>(`/api/v1/admin/users/${userId}`)
   return data

@@ -29,7 +29,7 @@ const ACTION_LABELS: Record<string, string> = {
 const items = ref<SensitiveFinding[]>([])
 const total = ref(0)
 const loading = ref(false)
-const query = reactive({ page: 1, page_size: 20, status: 'pending' })
+const query = reactive({ page: 1, page_size: 20, status: '' })
 
 const detailVisible = ref(false)
 const detail = ref<SensitiveFinding | null>(null)
@@ -199,11 +199,11 @@ onMounted(load)
 
     <div class="toolbar">
       <el-select v-model="query.status" style="width: 150px" @change="search">
+        <el-option label="全部状态" value="" />
         <el-option label="待确认" value="pending" />
         <el-option label="已处理" value="resolved" />
         <el-option label="已忽略" value="ignored" />
         <el-option label="已失效" value="superseded" />
-        <el-option label="全部状态" value="" />
       </el-select>
       <span class="muted">共 {{ total }} 条提示</span>
       <div class="spacer" />

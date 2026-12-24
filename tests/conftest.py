@@ -287,6 +287,9 @@ def platform() -> Platform:
             env["IDENTITY_BASE_URL"] = f"http://127.0.0.1:{service_ports['identity']}"
             env["DIRECTORY_BASE_URL"] = f"http://127.0.0.1:{service_ports['directory']}"
             env["CONSULTATION_UPLOAD_DIR"] = str(LOG_DIR / "consultation-uploads")
+        if domain == "ai":
+            # 简易问答通过内部接口读取咨询服务的已办结公开投影。
+            env["CONSULTATION_BASE_URL"] = f"http://127.0.0.1:{service_ports['consultation']}"
         process = _start_process(
             [
                 sys.executable,

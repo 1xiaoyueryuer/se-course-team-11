@@ -18,7 +18,7 @@ export async function fetchUnits(params?: {
   keyword?: string
 }): Promise<Page<Unit>> {
   const { data } = await http.get<Page<Unit>>('/api/v1/units', {
-    params: { ...params, page_size: params?.page_size ?? 200 },
+    params: { ...params, page_size: params?.page_size ?? 100 },
   })
   return data
 }

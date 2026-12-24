@@ -633,6 +633,33 @@ def public_projection(session: Session, consultation_id: int) -> dict[str, Any]:
     }
 
 
+def list_public_projections(session: Session, *, limit: int = 50) -> list[dict[str, Any]]:
+    """供 AI 服务读取的已办结公开投影列表（只含公开版本，按办结时间倒序）。"""
+
+    rows = list(
+        session.scalars(
+            _public_query()
+            .order_by(models.Consultation.closed_at.desc(), models.Consultation.id.desc())
+            .limit(limit)
+        )
+    )
+    return [
+        {
+            "consultation_id": row.id,
+            "type": row.type,
+            "topic_id": row.topic_id,
+            "topic_name": row.topic_name,
+            "unit_id": row.unit_id,
+            "unit_name": row.unit_name,
+            "question": row.public_content,
+            "answer": row.final_reply,
+            "closed_at": _iso(row.closed_at),
+            "row_version": row.row_version,
+        }
+        for row in rows
+    ]
+
+
 # ---------------------------------------------------------------- 学生动作
 
 

@@ -124,7 +124,9 @@ services:
     environment:
       <<: *service-env
       CONSULTATION_DATABASE_URL: postgresql+psycopg://se_consultation:${SE_SERVICE_PASSWORD:-se_course_dev_password}@db:5432/se_course
-      UPLOAD_DIR: /app/var/uploads
+      IDENTITY_BASE_URL: http://identity:8001
+      DIRECTORY_BASE_URL: http://directory:8002
+      CONSULTATION_UPLOAD_DIR: /app/var/uploads
     volumes:
       - uploads:/app/var/uploads
     ports:
@@ -178,6 +180,7 @@ services:
     environment:
       <<: *service-env
       AI_DATABASE_URL: postgresql+psycopg://se_ai:${SE_SERVICE_PASSWORD:-se_course_dev_password}@db:5432/se_course
+      CONSULTATION_BASE_URL: http://consultation:8003
       UPLOAD_DIR: /app/var/uploads
     volumes:
       - uploads:/app/var/uploads

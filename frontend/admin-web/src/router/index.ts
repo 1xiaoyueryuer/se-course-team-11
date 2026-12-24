@@ -47,6 +47,12 @@ const routes: RouteRecordRaw[] = [
         component: () => import('@/views/AuditsView.vue'),
         meta: { title: '变更审计' },
       },
+      {
+        path: 'messages',
+        name: 'messages',
+        component: () => import('@/views/MessagesView.vue'),
+        meta: { title: '消息中心' },
+      },
     ],
   },
   {

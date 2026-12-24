@@ -1,17 +1,30 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
 import { useAuthStore } from '@/stores/auth'
+import { useMessageStore } from '@/stores/messages'
 
 const auth = useAuthStore()
+const messageStore = useMessageStore()
 const router = useRouter()
+let timer: number | undefined
 
 const displayName = computed(() => auth.user?.display_name ?? '管理员')
 
+onMounted(() => {
+  void messageStore.refreshUnread()
+  timer = window.setInterval(() => void messageStore.refreshUnread(), 30000)
+})
+
+onUnmounted(() => {
+  if (timer !== undefined) window.clearInterval(timer)
+})
+
 async function handleLogout(): Promise<void> {
   await auth.logout()
+  messageStore.reset()
   ElMessage.success('已退出登录')
   await router.replace({ name: 'login' })
 }
@@ -26,6 +39,16 @@ async function handleLogout(): Promise<void> {
         <el-menu-item index="directory" :route="{ name: 'directory' }">单位与主题</el-menu-item>
         <el-menu-item index="calendar" :route="{ name: 'calendar' }">工作日历与时限</el-menu-item>
         <el-menu-item index="audits" :route="{ name: 'audits' }">变更审计</el-menu-item>
+        <el-menu-item index="messages" :route="{ name: 'messages' }">
+          <span class="message-entry">
+            消息中心
+            <el-badge
+              :value="messageStore.unread"
+              :hidden="messageStore.unread === 0 || messageStore.loadError"
+              :max="99"
+            />
+          </span>
+        </el-menu-item>
       </el-menu>
       <div class="account">
         <span class="muted">{{ displayName }}</span>
@@ -59,6 +82,12 @@ async function handleLogout(): Promise<void> {
 .menu {
   flex: 1;
   border-bottom: none;
+}
+
+.message-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .account {

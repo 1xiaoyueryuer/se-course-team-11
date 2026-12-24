@@ -261,6 +261,11 @@ def platform() -> Platform:
         "INTERNAL_TOKEN": INTERNAL_TOKEN,
         "LOG_LEVEL": "WARNING",
         "PYTHONUNBUFFERED": "1",
+        # 集成测试冻结信号：由 POST /internal/workers/run 显式驱动 worker，避免后台线程竞态。
+        "NOTIFICATION_WORKER_ENABLED": "false",
+        # 让重试用例在两个周期内到达上限，生产默认值仍为 5 次／30 秒起。
+        "NOTIFICATION_WORKER_MAX_ATTEMPTS": "2",
+        "NOTIFICATION_WORKER_BASE_BACKOFF_SECONDS": "5",
     }
     migration_env = {**base_env, **{db_env: role_urls[domain] for domain, _, db_env, _ in SERVICES}}
     _run_migrations(migration_env)
@@ -288,6 +293,10 @@ def platform() -> Platform:
             env["IDENTITY_BASE_URL"] = f"http://127.0.0.1:{service_ports['identity']}"
             env["DIRECTORY_BASE_URL"] = f"http://127.0.0.1:{service_ports['directory']}"
             env["CONSULTATION_UPLOAD_DIR"] = str(LOG_DIR / "consultation-uploads")
+        if domain == "notification":
+            # worker 通过内部接口读取 due／outbox 并取管理员收件人，不能回落到固定端口。
+            env["IDENTITY_BASE_URL"] = f"http://127.0.0.1:{service_ports['identity']}"
+            env["CONSULTATION_BASE_URL"] = f"http://127.0.0.1:{service_ports['consultation']}"
         process = _start_process(
             [
                 sys.executable,

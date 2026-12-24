@@ -178,6 +178,11 @@ class ProjectionOut(BaseModel):
     has_phone: bool
 
 
+class ProjectionListOut(BaseModel):
+    items: list[ProjectionOut]
+    count: int
+
+
 class PhoneOut(BaseModel):
     """预留电话（内部接口专用）：只在学生选择“带入电话”时由咨询读取一次并保存快照。"""
 

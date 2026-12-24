@@ -11,7 +11,8 @@ from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
 from consultation_service import service
-from consultation_service.deps import InternalDep, SessionDep
+from consultation_service.analytics import analytics_projection
+from consultation_service.deps import InternalDep, PageQuery, SessionDep
 from consultation_service.schemas import AutoSupervisionRequest
 
 router = APIRouter(prefix="/internal", tags=["internal"])
@@ -65,6 +66,11 @@ def public_projection(
     consultation_id: int, session: SessionDep, _: InternalDep
 ) -> dict:
     return service.public_projection(session, consultation_id)
+
+
+@router.get("/analytics/projection", summary="统计投影（内部）")
+def report_source(session: SessionDep, _: InternalDep, params: PageQuery) -> dict:
+    return analytics_projection(session, params)
 
 
 @router.get("/outbox/events", summary="notification 待消费 outbox 事件（内部）")

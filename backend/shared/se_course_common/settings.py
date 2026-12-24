@@ -17,7 +17,12 @@ DEFAULT_CORS_ORIGINS = (
 
 
 class CommonSettings(BaseSettings):
-    model_config = SettingsConfigDict(extra="ignore", case_sensitive=False)
+    model_config = SettingsConfigDict(
+        extra="ignore",
+        case_sensitive=False,
+        env_file=".env",
+        env_file_encoding="utf-8",
+    )
 
     jwt_secret: str = Field(min_length=32, description="HS256 签名密钥，至少 32 字符")
     jwt_ttl_minutes: int = Field(default=30, ge=1, le=1440)

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { useRoute, useRouter } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
 
 import { newIdempotencyKey, toApiError } from '@/api/client'
 import { createConsultation, uploadImage } from '@/api/consultation'
@@ -42,9 +42,10 @@ const contentLength = computed(() => content.value.length)
 const hasPhone = computed(() => auth.user?.has_phone === true)
 
 onMounted(async () => {
-  const prefill = route.query.content
-  if (typeof prefill === 'string') {
-    content.value = prefill.slice(0, 1000)
+  // 从智能问答转人工过来时，预填咨询内容（只预填正文，不自动选择主题/单位）
+  const prefilled = route.query.content
+  if (typeof prefilled === 'string' && prefilled.trim()) {
+    content.value = prefilled.slice(0, 1000)
   }
   try {
     const [topicPage, unitPage] = await Promise.all([

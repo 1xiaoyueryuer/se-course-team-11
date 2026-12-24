@@ -85,6 +85,28 @@ class RefreshToken(Base):
     user_agent: Mapped[str | None] = mapped_column(String(128))
 
 
+class AuthHandoff(Base):
+    """统一登录门户生成的一次性授权码。只保存摘要，兑换后立即作废。"""
+
+    __tablename__ = "auth_handoffs"
+    __table_args__ = (
+        CheckConstraint("role IN ('student', 'staff', 'admin')", name="ck_auth_handoffs_role"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("identity.users.id", ondelete="CASCADE"), nullable=False
+    )
+    code_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    user_agent: Mapped[str | None] = mapped_column(String(128))
+
+
 class UserAudit(Base):
     __tablename__ = "user_audits"
 

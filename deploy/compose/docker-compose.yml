@@ -11,7 +11,7 @@ x-service-env: &service-env
   JWT_SECRET: ${JWT_SECRET:-dev-compose-jwt-secret-at-least-32-characters}
   JWT_TTL_MINUTES: ${JWT_TTL_MINUTES:-30}
   INTERNAL_TOKEN: ${INTERNAL_TOKEN:-dev-compose-internal-token}
-  CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174,http://localhost:5175,http://127.0.0.1:5175}
+  CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174,http://localhost:5175,http://127.0.0.1:5175,http://localhost:5176,http://127.0.0.1:5176}
   LOG_LEVEL: ${LOG_LEVEL:-INFO}
 
 x-service-defaults: &service-defaults
@@ -210,7 +210,7 @@ services:
       UPSTREAM_TIMEOUT_SECONDS: ${UPSTREAM_TIMEOUT_SECONDS:-30}
       HEALTH_TIMEOUT_SECONDS: ${HEALTH_TIMEOUT_SECONDS:-3}
       MAX_REQUEST_MB: ${MAX_REQUEST_MB:-20}
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174,http://localhost:5175,http://127.0.0.1:5175}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174,http://localhost:5175,http://127.0.0.1:5175,http://localhost:5176,http://127.0.0.1:5176}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     ports:
       - "8080:8080"

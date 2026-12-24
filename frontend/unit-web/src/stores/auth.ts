@@ -12,6 +12,16 @@ export const useAuthStore = defineStore('auth', () => {
 
   async function login(username: string, password: string): Promise<void> {
     const result = await authApi.login(username, password)
+    acceptTokens(result)
+  }
+
+  async function acceptHandoff(code: string): Promise<void> {
+    const result = await authApi.exchangeHandoff(code)
+    if (result.user.role !== 'staff') throw new Error('该登录授权不属于单位端')
+    acceptTokens(result)
+  }
+
+  function acceptTokens(result: Awaited<ReturnType<typeof authApi.login>>): void {
     tokenStore.set(result.access_token)
     refreshToken.value = result.refresh_token
     user.value = result.user
@@ -29,5 +39,5 @@ export const useAuthStore = defineStore('auth', () => {
 
   function reset(): void { tokenStore.clear(); refreshToken.value = null; user.value = null }
 
-  return { user, isStaff, login, loadMe, logout, reset }
+  return { user, isStaff, login, acceptHandoff, loadMe, logout, reset }
 })

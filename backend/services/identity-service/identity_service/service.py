@@ -13,13 +13,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from identity_service.config import get_settings
 from identity_service.db import SCHEMA
-from identity_service.models import RefreshToken, User, UserAudit
+from identity_service.models import AuthHandoff, RefreshToken, User, UserAudit
 from identity_service.schemas import (
     AdminUserDetailOut,
     AdminUserOut,
@@ -42,6 +42,8 @@ from se_course_common.security import (
 )
 
 REFRESH_TOKEN_BYTES = 32
+HANDOFF_CODE_BYTES = 32
+HANDOFF_TTL_SECONDS = 60
 AUDIT_CREATE = "create_user"
 AUDIT_UPDATE = "update_user"
 AUDIT_ENABLE = "enable_user"
@@ -76,6 +78,10 @@ def _now() -> datetime:
 
 def _hash_refresh(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _hash_handoff(code: str) -> str:
+    return hashlib.sha256(code.encode("utf-8")).hexdigest()
 
 
 def safe_snapshot(user: User) -> dict:
@@ -305,6 +311,60 @@ def logout(session: Session, *, refresh_token: str) -> None:
     if row is None or row.revoked_at is not None:
         raise AppError(ErrorCode.UNAUTHENTICATED, "登录状态已失效，请重新登录")
     row.revoked_at = _now()
+
+
+def create_handoff(
+    session: Session,
+    *,
+    user: User,
+    target_role: str,
+    user_agent: str | None = None,
+) -> tuple[str, int]:
+    """创建只能兑换一次的短时授权码，不把访问令牌交给浏览器地址栏。"""
+
+    if user.role != target_role:
+        raise AppError(ErrorCode.FORBIDDEN_ROLE)
+    code = secrets.token_urlsafe(HANDOFF_CODE_BYTES)
+    now = _now()
+    session.execute(delete(AuthHandoff).where(AuthHandoff.expires_at <= now))
+    session.add(
+        AuthHandoff(
+            user_id=user.id,
+            code_hash=_hash_handoff(code),
+            role=user.role,
+            expires_at=now + timedelta(seconds=HANDOFF_TTL_SECONDS),
+            user_agent=(user_agent or "")[:128] or None,
+        )
+    )
+    return code, HANDOFF_TTL_SECONDS
+
+
+def exchange_handoff(
+    session: Session,
+    *,
+    code: str,
+    target_role: str,
+    user_agent: str | None = None,
+) -> tuple[User, IssuedTokens]:
+    """原子消费授权码并为目标工作台签发新的令牌。"""
+
+    row = session.execute(
+        select(AuthHandoff)
+        .where(AuthHandoff.code_hash == _hash_handoff(code))
+        .with_for_update()
+    ).scalar_one_or_none()
+    if row is None or row.used_at is not None or row.expires_at <= _now():
+        raise AppError(ErrorCode.UNAUTHENTICATED, "登录跳转已失效，请重新登录")
+    if row.role != target_role:
+        raise AppError(ErrorCode.FORBIDDEN_ROLE)
+    user = _find_user(session, row.user_id)
+    if not user.is_active:
+        raise AppError(ErrorCode.ACCOUNT_DISABLED)
+    if user.role != row.role:
+        raise AppError(ErrorCode.UNAUTHENTICATED, "登录跳转已失效，请重新登录")
+    row.used_at = _now()
+    row.user_agent = (user_agent or row.user_agent or "")[:128] or None
+    return user, issue_tokens(session, user=user, user_agent=user_agent)
 
 
 def insert_user(

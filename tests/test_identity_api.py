@@ -76,6 +76,82 @@ def test_login_returns_token_and_self_profile(platform: Platform) -> None:
     assert "hash" not in response.text
 
 
+@pytest.mark.parametrize(
+    ("username", "role"),
+    [("student01", "student"), ("staff01", "staff"), ("admin", "admin")],
+)
+def test_unified_login_handoff_routes_by_server_role_and_is_single_use(
+    platform: Platform, username: str, role: str
+) -> None:
+    password = platform.seed_admin_password if role == "admin" else platform.seed_demo_password
+    session = login(platform, username, password).json()
+    assert session["user"]["role"] == role
+
+    created = httpx.post(
+        f"{platform.gateway_url}/api/v1/auth/handoff",
+        headers=auth(session["access_token"]),
+        json={"target_role": role},
+        timeout=15,
+    )
+    assert created.status_code == 200, created.text
+    handoff = created.json()
+    assert handoff["expires_in"] == 60
+    assert "access_token" not in created.text
+    assert "refresh_token" not in created.text
+
+    exchanged = httpx.post(
+        f"{platform.gateway_url}/api/v1/auth/handoff/exchange",
+        json={"code": handoff["code"], "target_role": role},
+        timeout=15,
+    )
+    assert exchanged.status_code == 200, exchanged.text
+    assert exchanged.json()["user"]["role"] == role
+
+    replay = httpx.post(
+        f"{platform.gateway_url}/api/v1/auth/handoff/exchange",
+        json={"code": handoff["code"], "target_role": role},
+        timeout=15,
+    )
+    assert replay.status_code == 401
+    assert replay.json()["code"] == "UNAUTHENTICATED"
+
+
+def test_handoff_rejects_role_mismatch_without_consuming_code(platform: Platform) -> None:
+    session = login(platform, "student01", platform.seed_demo_password).json()
+    wrong_target = httpx.post(
+        f"{platform.gateway_url}/api/v1/auth/handoff",
+        headers=auth(session["access_token"]),
+        json={"target_role": "admin"},
+        timeout=15,
+    )
+    assert wrong_target.status_code == 403
+    assert wrong_target.json()["code"] == "FORBIDDEN_ROLE"
+
+    created = httpx.post(
+        f"{platform.gateway_url}/api/v1/auth/handoff",
+        headers=auth(session["access_token"]),
+        json={"target_role": "student"},
+        timeout=15,
+    )
+    assert created.status_code == 200
+    code = created.json()["code"]
+
+    wrong_exchange = httpx.post(
+        f"{platform.gateway_url}/api/v1/auth/handoff/exchange",
+        json={"code": code, "target_role": "admin"},
+        timeout=15,
+    )
+    assert wrong_exchange.status_code == 403
+    assert wrong_exchange.json()["code"] == "FORBIDDEN_ROLE"
+
+    correct_exchange = httpx.post(
+        f"{platform.gateway_url}/api/v1/auth/handoff/exchange",
+        json={"code": code, "target_role": "student"},
+        timeout=15,
+    )
+    assert correct_exchange.status_code == 200, correct_exchange.text
+
+
 def test_unknown_user_and_wrong_password_are_indistinguishable(platform: Platform) -> None:
     wrong = login(platform, "student01", "definitely-wrong")
     unknown = login(platform, "no-such-account", "definitely-wrong")

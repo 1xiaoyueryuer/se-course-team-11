@@ -251,9 +251,6 @@ onMounted(load)
           </template>
           <template v-else-if="row.status !== 'superseded'">
             <el-button link type="primary" @click="openEdit(row)">修改公开文本</el-button>
-            <span v-if="row.resolution_action" class="muted">
-              {{ ACTION_LABELS[row.resolution_action] ?? row.resolution_action }}
-            </span>
           </template>
           <span v-else class="muted">已失效</span>
         </template>

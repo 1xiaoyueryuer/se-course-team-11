@@ -84,7 +84,7 @@ services:
   seed:
     <<: *service-defaults
     restart: "no"
-    command: sh -c "python -m identity_service.seed && python -m directory_service.seed"
+    command: sh -c "python -m directory_service.seed && python -m identity_service.seed"
     environment:
       <<: *service-env
       IDENTITY_DATABASE_URL: *identity-dsn
@@ -124,6 +124,8 @@ services:
     environment:
       <<: *service-env
       CONSULTATION_DATABASE_URL: postgresql+psycopg://se_consultation:${SE_SERVICE_PASSWORD:-se_course_dev_password}@db:5432/se_course
+      # 咨询办理要调用身份（学生电话／投影）与目录（主题／单位／工作日历）的内部接口；
+      # 不注入时容器内会回落到 127.0.0.1，导致提交与办理报 503。
       IDENTITY_BASE_URL: http://identity:8001
       DIRECTORY_BASE_URL: http://directory:8002
       CONSULTATION_UPLOAD_DIR: /app/var/uploads

@@ -994,8 +994,13 @@ def list_unit_consultations(
     keyword: str | None = None,
     mine: bool = False,
 ) -> dict[str, Any]:
-    if actor.role != "staff" or actor.unit_id is None:
+    if actor.role != "staff":
         raise AppError(ErrorCode.FORBIDDEN_ROLE, "只有单位经办人员可以查看本单位工作台")
+    # 角色是经办人员但未归属单位时，不能把原因说成“不是经办人员”。
+    if actor.unit_id is None:
+        raise AppError(
+            ErrorCode.FORBIDDEN, "账号尚未分配单位，请联系学校管理员在账号管理中设置所属单位"
+        )
     query = select(models.Consultation).where(
         models.Consultation.unit_id == actor.unit_id,
         models.Consultation.status != CANCELLED,

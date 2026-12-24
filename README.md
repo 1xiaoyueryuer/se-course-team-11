@@ -125,7 +125,7 @@ uv run --project backend pytest -c backend/pyproject.toml tests            # 集
 # 共享包单元测试（不连数据库）
 uv run --project backend pytest -c backend/pyproject.toml backend/tests
 
-# 前端：三套独立应用（开发端口固定，开发时 /api 代理到网关）
+# 前端：统一登录入口与三套工作台（开发端口固定，开发时 /api 代理到网关）
 cd frontend/admin-web && pnpm install && pnpm build      # 学校管理员端 5175
 cd frontend/student-web && pnpm install && pnpm build    # 学生端 5173
 cd frontend/unit-web && pnpm install && pnpm build       # 单位端 5174

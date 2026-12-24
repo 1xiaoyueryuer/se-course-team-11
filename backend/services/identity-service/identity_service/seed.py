@@ -1,23 +1,36 @@
 """预置模拟账号（无自助注册）。
 
-用法（仓库根目录，需先迁移）：:
+用法（仓库根目录，需先迁移并已运行目录种子）：:
 
     SEED_ADMIN_PASSWORD=<至少 8 位> SEED_DEMO_PASSWORD=<至少 8 位> \
+        DIRECTORY_DATABASE_URL=<目录服务数据库连接串> \
         uv run --project backend python -m identity_service.seed
 
 已存在的账号不会被改写（只报告“已存在”），重复执行是安全的。口令只从环境变量读取，
 脚本从不打印口令；所有账号都带一条审计记录（操作者为空、原因为“初始化模拟账号”）。
+三个预置经办人员按单位编码绑定到目录种子已经建好的单位（见 ``SEED_STAFF_UNITS``），
+其余账号不预分配单位；管理员仍可在账号管理页修改经办人员的单位归属。
 """
 
 import argparse
 import os
 import sys
 
+from sqlalchemy import create_engine, text
+
 from identity_service import service
 from identity_service.db import get_database
 
 SEED_REASON = "初始化模拟账号（种子脚本）"
 PASSWORD_MIN_LENGTH = 8
+
+# 预置经办人员的单位归属：按目录服务的单位编码读取稳定 ID，不在账号里写死单位 ID。
+# 单位由 directory_service.seed 创建，因此种子服务必须先跑目录、再跑身份。
+SEED_STAFF_UNITS: dict[str, str] = {
+    "staff01": "jwc",  # 教务处
+    "staff02": "xsc",  # 学生处
+    "staff03": "hqglzx",  # 后勤管理服务中心
+}
 
 # 模拟账号清单（不含真实校园身份）：1 个学校管理员＋4 个学生＋3 个单位经办人员。
 SEED_USERS: tuple[dict, ...] = (
@@ -93,11 +106,37 @@ def required_password(env_name: str) -> str:
     return value
 
 
+def seed_units() -> dict[str, tuple[int, str]]:
+    """从目录库读取预置经办人员所属单位；只读取目录种子已建好的单位。"""
+
+    url = os.environ.get("DIRECTORY_DATABASE_URL", "").strip()
+    if not url:
+        raise SystemExit(
+            "环境变量 DIRECTORY_DATABASE_URL 未设置：预置经办人员需要按编码读取目录种子创建的单位"
+        )
+    codes = sorted(set(SEED_STAFF_UNITS.values()))
+    engine = create_engine(url)
+    try:
+        with engine.connect() as connection:
+            rows = connection.execute(
+                text("SELECT id, code, name FROM directory.units WHERE code = ANY(:codes)"),
+                {"codes": codes},
+            ).mappings().all()
+    finally:
+        engine.dispose()
+    units = {row["code"]: (row["id"], row["name"]) for row in rows}
+    missing = [code for code in codes if code not in units]
+    if missing:
+        raise SystemExit(f"目录单位未种子化或不存在：{missing}；请先运行 directory_service.seed")
+    return units
+
+
 def seed(*, admin_password: str, demo_password: str) -> list[tuple[str, str]]:
     """写入缺失的模拟账号，返回 ``(用户名, 结果)`` 清单。"""
 
     results: list[tuple[str, str]] = []
     database = get_database()
+    units = seed_units()
     with database.session_scope() as session:
         for spec in SEED_USERS:
             env_name = spec.get("password_env")
@@ -106,6 +145,7 @@ def seed(*, admin_password: str, demo_password: str) -> list[tuple[str, str]]:
             if existing is not None:
                 results.append((spec["username"], f"已存在（角色 {existing.role}）"))
                 continue
+            unit = units.get(SEED_STAFF_UNITS.get(spec["username"], ""))
             user = service.insert_user(
                 session,
                 username=spec["username"],
@@ -116,6 +156,9 @@ def seed(*, admin_password: str, demo_password: str) -> list[tuple[str, str]]:
                 student_no=spec.get("student_no"),
                 identity_category=spec.get("identity_category"),
                 phone=spec.get("phone"),
+                unit_id=unit[0] if unit else None,
+                unit_code=SEED_STAFF_UNITS[spec["username"]] if unit else None,
+                unit_name=unit[1] if unit else None,
             )
             results.append((user.username, f"已创建（角色 {user.role}）"))
     return results

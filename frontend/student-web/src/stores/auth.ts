@@ -35,6 +35,10 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = await authApi.fetchMe()
   }
 
+  async function updateProfile(identityCategory: string): Promise<void> {
+    user.value = await authApi.updateProfile(identityCategory)
+  }
+
   async function logout(): Promise<void> {
     try {
       if (refreshToken.value) {
@@ -55,5 +59,5 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = null
   }
 
-  return { user, isStudent, login, acceptHandoff, loadMe, logout, reset }
+  return { user, isStudent, login, acceptHandoff, loadMe, updateProfile, logout, reset }
 })

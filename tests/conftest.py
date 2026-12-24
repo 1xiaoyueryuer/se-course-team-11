@@ -293,6 +293,9 @@ def platform() -> Platform:
             env["IDENTITY_BASE_URL"] = f"http://127.0.0.1:{service_ports['identity']}"
             env["DIRECTORY_BASE_URL"] = f"http://127.0.0.1:{service_ports['directory']}"
             env["CONSULTATION_UPLOAD_DIR"] = str(LOG_DIR / "consultation-uploads")
+        if domain == "ai":
+            # 简易问答通过内部接口读取咨询服务的已办结公开投影。
+            env["CONSULTATION_BASE_URL"] = f"http://127.0.0.1:{service_ports['consultation']}"
         if domain == "notification":
             # worker 通过内部接口读取 due／outbox 并取管理员收件人，不能回落到固定端口。
             env["IDENTITY_BASE_URL"] = f"http://127.0.0.1:{service_ports['identity']}"

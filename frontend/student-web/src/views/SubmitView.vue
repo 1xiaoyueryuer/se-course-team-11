@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 import { newIdempotencyKey, toApiError } from '@/api/client'
 import { createConsultation, uploadImage } from '@/api/consultation'
@@ -10,6 +10,7 @@ import { useAuthStore } from '@/stores/auth'
 import type { ConsultationType, Topic, Unit, Visibility } from '@/types/api'
 
 const router = useRouter()
+const route = useRoute()
 const auth = useAuthStore()
 
 const TYPE_LABELS: Record<ConsultationType, string> = {
@@ -41,6 +42,10 @@ const contentLength = computed(() => content.value.length)
 const hasPhone = computed(() => auth.user?.has_phone === true)
 
 onMounted(async () => {
+  const prefill = route.query.content
+  if (typeof prefill === 'string') {
+    content.value = prefill.slice(0, 1000)
+  }
   try {
     const [topicPage, unitPage] = await Promise.all([
       fetchTopics(),

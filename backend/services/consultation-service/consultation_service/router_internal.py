@@ -5,6 +5,7 @@
 """
 
 from datetime import datetime
+from typing import Annotated
 
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
@@ -15,6 +16,15 @@ from consultation_service.deps import InternalDep, PageQuery, SessionDep
 from consultation_service.schemas import AutoSupervisionRequest
 
 router = APIRouter(prefix="/internal", tags=["internal"])
+
+
+@router.get("/consultations/public-projections", summary="公开投影列表（内部，供 AI 检索）")
+def public_projections(
+    session: SessionDep,
+    _: InternalDep,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> dict:
+    return {"items": service.list_public_projections(session, limit=limit)}
 
 
 @router.get("/consultations/due", summary="阶段超时清单（内部）")

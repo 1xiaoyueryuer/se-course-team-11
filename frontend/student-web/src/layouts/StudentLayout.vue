@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
 import { useAuthStore } from '@/stores/auth'
@@ -9,9 +9,30 @@ import { useMessageStore } from '@/stores/messages'
 const auth = useAuthStore()
 const messageStore = useMessageStore()
 const router = useRouter()
-let timer: number | undefined
+const route = useRoute()
 
 const displayName = computed(() => auth.user?.display_name ?? '同学')
+const avatarText = computed(() => displayName.value.slice(0, 1))
+
+function goProfile(): void {
+  void router.push({ name: 'profile' })
+}
+
+// 详情页归属到对应的一级菜单
+const activeMenu = computed(() => {
+  if (route.name === 'mine-detail') return 'mine'
+  if (route.name === 'public-detail') return 'public'
+  return route.name as string
+})
+
+const NAV_ITEMS = [
+  { index: 'public', label: '公开大厅' },
+  { index: 'ai', label: '智能问答' },
+  { index: 'submit', label: '发起咨询' },
+  { index: 'mine', label: '我的咨询' },
+]
+
+let timer: number | undefined
 
 onMounted(() => {
   void messageStore.refreshUnread()
@@ -34,10 +55,10 @@ async function handleLogout(): Promise<void> {
   <el-container class="layout">
     <el-header class="header">
       <div class="brand">校园事务咨询平台 · 学生端</div>
-      <el-menu :default-active="$route.name as string" mode="horizontal" router class="menu">
-        <el-menu-item index="submit" :route="{ name: 'submit' }">发起咨询</el-menu-item>
-        <el-menu-item index="mine" :route="{ name: 'mine' }">我的咨询</el-menu-item>
-        <el-menu-item index="public" :route="{ name: 'public' }">公开大厅</el-menu-item>
+      <el-menu :default-active="activeMenu" mode="horizontal" router class="menu">
+        <el-menu-item v-for="item in NAV_ITEMS" :key="item.index" :index="item.index" :route="{ name: item.index }">
+          {{ item.label }}
+        </el-menu-item>
         <el-menu-item index="messages" :route="{ name: 'messages' }">
           <span class="message-entry">
             消息中心
@@ -50,11 +71,23 @@ async function handleLogout(): Promise<void> {
         </el-menu-item>
       </el-menu>
       <div class="account">
+        <el-avatar
+          class="avatar"
+          :size="32"
+          role="button"
+          tabindex="0"
+          title="个人中心"
+          aria-label="进入个人中心"
+          @click="goProfile"
+          @keydown.enter="goProfile"
+        >
+          {{ avatarText }}
+        </el-avatar>
         <span class="muted">{{ displayName }}</span>
         <el-button link type="primary" @click="handleLogout">退出</el-button>
       </div>
     </el-header>
-    <el-main>
+    <el-main class="main">
       <router-view />
     </el-main>
   </el-container>
@@ -83,6 +116,11 @@ async function handleLogout(): Promise<void> {
   border-bottom: none;
 }
 
+.main {
+  padding: 0;
+  overflow: hidden;
+}
+
 .message-entry {
   display: inline-flex;
   align-items: center;
@@ -94,5 +132,13 @@ async function handleLogout(): Promise<void> {
   align-items: center;
   gap: 12px;
   white-space: nowrap;
+}
+
+.avatar {
+  cursor: pointer;
+  flex-shrink: 0;
+  background: #409eff;
+  color: #fff;
+  font-weight: 600;
 }
 </style>

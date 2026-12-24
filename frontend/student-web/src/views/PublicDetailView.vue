@@ -5,6 +5,7 @@ import { useRoute, useRouter } from 'vue-router'
 
 import { toApiError } from '@/api/client'
 import { fetchPublicConsultation } from '@/api/public'
+import SecureImage from '@/components/SecureImage.vue'
 import type { PublicConsultation } from '@/types/api'
 
 const route = useRoute()
@@ -95,7 +96,7 @@ onMounted(async () => {
       </el-card>
 
       <div v-if="detail.images.length" style="display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap">
-        <el-image
+        <SecureImage
           v-for="img in detail.images"
           :key="img.image_id"
           :src="img.url ?? undefined"

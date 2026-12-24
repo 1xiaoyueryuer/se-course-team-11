@@ -15,7 +15,7 @@ from typing import Any
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from consultation_service import models
+from consultation_service import models, sensitive
 from consultation_service.config import get_settings
 from se_course_common.errors import AppError, ErrorCode
 from se_course_common.internal import InternalClient
@@ -153,6 +153,197 @@ def _outbox(
 
 def _is_public(consultation: models.Consultation) -> bool:
     return consultation.status == CLOSED and consultation.visibility == "public"
+
+
+# ---------------------------------------------------------------- 敏感信息自动识别（FR-21 前半）
+
+
+def _supersede_pending_findings(
+    session: Session,
+    consultation_id: int,
+    *,
+    source_type: str,
+    source_id: int | None,
+    reason: str,
+) -> None:
+    query = select(models.SensitiveFinding).where(
+        models.SensitiveFinding.consultation_id == consultation_id,
+        models.SensitiveFinding.source_type == source_type,
+        models.SensitiveFinding.status == "pending",
+    )
+    if source_id is None:
+        query = query.where(models.SensitiveFinding.source_id.is_(None))
+    else:
+        query = query.where(models.SensitiveFinding.source_id == source_id)
+    for row in session.scalars(query).all():
+        row.status = "superseded"
+        row.resolved_at = _now()
+        row.resolution_reason = reason
+
+
+def _supersede_consultation_findings(
+    session: Session,
+    consultation_id: int,
+    *,
+    reason: str,
+    source_type: str | None = None,
+    exclude_id: int | None = None,
+) -> None:
+    query = select(models.SensitiveFinding).where(
+        models.SensitiveFinding.consultation_id == consultation_id,
+        models.SensitiveFinding.status == "pending",
+    )
+    if source_type is not None:
+        query = query.where(models.SensitiveFinding.source_type == source_type)
+    if exclude_id is not None:
+        query = query.where(models.SensitiveFinding.id != exclude_id)
+    for row in session.scalars(query).all():
+        row.status = "superseded"
+        row.resolved_at = _now()
+        row.resolution_reason = reason
+
+
+def _scan_public_text(
+    session: Session,
+    consultation: models.Consultation,
+    *,
+    source_type: str,
+    source_id: int | None,
+    text: str | None,
+) -> models.SensitiveFinding | None:
+    """扫描一段即将公开的文本并生成管理员待确认提示；绝不修改原文本或阻止写入。"""
+
+    _supersede_pending_findings(
+        session,
+        consultation.id,
+        source_type=source_type,
+        source_id=source_id,
+        reason="内容已更新，旧提示不再适用",
+    )
+    matches = sensitive.detect_sensitive(text)
+    if not matches:
+        return None
+    finding = models.SensitiveFinding(
+        consultation_id=consultation.id,
+        source_type=source_type,
+        source_id=source_id,
+        source_version=consultation.row_version,
+        matches=matches,
+        status="pending",
+    )
+    session.add(finding)
+    return finding
+
+
+def _finding_source_texts(
+    session: Session, consultation: models.Consultation, row: models.SensitiveFinding
+) -> tuple[str, str, str]:
+    """返回（来源标签，当前公开文本，内部原始文本）。"""
+
+    def _event_texts(event: models.TimelineEvent | None, label: str) -> tuple[str, str, str]:
+        if event is None:
+            return label, "", ""
+        return label, event.public_body or "", event.body or ""
+
+    if row.source_type == "public_content":
+        return "正文", consultation.public_content or "", consultation.content or ""
+    if row.source_type == "final_reply":
+        event = session.get(models.TimelineEvent, row.source_id) if row.source_id else None
+        if event is None and row.source_id:
+            event = session.scalars(
+                select(models.TimelineEvent)
+                .where(
+                    models.TimelineEvent.consultation_id == consultation.id,
+                    models.TimelineEvent.event_type == "final_reply",
+                )
+                .order_by(models.TimelineEvent.id.desc())
+            ).first()
+        return (
+            "最终答复",
+            consultation.final_reply or "",
+            (event.body if event is not None else None) or consultation.final_reply or "",
+        )
+    event = session.get(models.TimelineEvent, row.source_id) if row.source_id else None
+    labels = {
+        "message": "追加内容",
+        "progress": "阶段进展",
+        "rectification": "整改说明",
+        "contact_record": "联系记录",
+        "evaluation": "评价",
+        "evaluation_follow_up": "追评",
+    }
+    label = labels.get(event.event_type if event is not None else "", "时间线内容")
+    return _event_texts(event, label)
+
+
+def _suggest_redacted_text(public_text: str, matches: list[dict[str, Any]]) -> str:
+    """根据命中区间把敏感片段替换为遮挡后的片段，供管理员确认打码时编辑。"""
+
+    if not public_text or not matches:
+        return public_text
+    spans: list[tuple[int, int, str]] = []
+    for match in matches:
+        try:
+            start = int(match["start"])
+            end = int(match["end"])
+            snippet = str(match["snippet"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if 0 <= start < end <= len(public_text):
+            spans.append((start, end, snippet))
+    text = public_text
+    for start, end, snippet in sorted(spans, key=lambda item: item[0], reverse=True):
+        text = text[:start] + snippet + text[end:]
+    return text
+
+
+def _finding_view(session: Session, row: models.SensitiveFinding) -> dict[str, Any]:
+    consultation = session.get(models.Consultation, row.consultation_id)
+    source_label = "内容"
+    public_text = ""
+    original_text = ""
+    if consultation is not None:
+        source_label, public_text, original_text = _finding_source_texts(session, consultation, row)
+    matches = row.matches or []
+    data: dict[str, Any] = {
+        "id": row.id,
+        "consultation_id": row.consultation_id,
+        "source_type": row.source_type,
+        "source_id": row.source_id,
+        "source_label": source_label,
+        "source_version": row.source_version,
+        # 位置与原始匹配值只留在库内用于生成建议文本；对外只返回类型与遮挡片段。
+        "matches": [
+            {
+                "type": match.get("type"),
+                "label": match.get("label"),
+                "snippet": match.get("snippet"),
+            }
+            for match in matches
+        ],
+        "status": row.status,
+        "resolution_action": row.resolution_action,
+        "resolution_reason": row.resolution_reason,
+        "resolved_by": row.resolved_by,
+        "resolved_at": _iso(row.resolved_at),
+        "created_at": _iso(row.created_at),
+        "public_text": public_text,
+        "original_text": original_text,
+        "suggested_redacted_text": _suggest_redacted_text(public_text, matches),
+        "consultation": None,
+    }
+    if consultation is not None:
+        data["consultation"] = {
+            "id": consultation.id,
+            "type": consultation.type,
+            "topic_name": consultation.topic_name,
+            "unit_name": consultation.unit_name,
+            "visibility": consultation.visibility,
+            "status": consultation.status,
+            "closed_at": _iso(consultation.closed_at),
+            "row_version": consultation.row_version,
+        }
+    return data
 
 
 def _consultation_or_404(
@@ -416,40 +607,246 @@ def _attachments(session: Session, consultation_id: int) -> list[models.Attachme
     )
 
 
-def _image_view(rows: list[models.Attachment]) -> list[dict[str, Any]]:
+def _image_view(
+    rows: list[models.Attachment],
+    *,
+    public: bool = False,
+    include_redaction: bool = False,
+) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        has_public = row.public_storage_key is not None
+        if public:
+            key = row.public_storage_key if has_public else row.storage_key
+            mime = (row.public_mime or row.mime) if has_public else row.mime
+            size = (
+                row.public_size_bytes
+                if has_public and row.public_size_bytes is not None
+                else row.size_bytes
+            )
+        else:
+            key = row.storage_key
+            mime = row.mime
+            size = row.size_bytes
+        item: dict[str, Any] = {
+            "image_id": row.id,
+            "mime": mime,
+            "size_bytes": size,
+            "url": f"/api/v1/images/{key}",
+        }
+        if public or include_redaction:
+            item["redacted"] = row.redacted_at is not None
+        if include_redaction and not public:
+            item["public_url"] = (
+                f"/api/v1/images/{row.public_storage_key}" if row.public_storage_key else None
+            )
+        items.append(item)
+    return items
+
+
+def _admin_image_view(rows: list[models.Attachment]) -> list[dict[str, Any]]:
     return [
         {
             "image_id": row.id,
             "mime": row.mime,
             "size_bytes": row.size_bytes,
             "url": f"/api/v1/images/{row.storage_key}",
+            "public_url": (
+                f"/api/v1/images/{row.public_storage_key}" if row.public_storage_key else None
+            ),
+            "redacted": row.redacted_at is not None,
+            "redacted_at": _iso(row.redacted_at),
+            "redacted_by": row.redacted_by,
+            "redaction_reason": row.redaction_reason,
         }
         for row in rows
     ]
 
 
+def _can_view_original(consultation: models.Consultation, actor: CurrentUser) -> bool:
+    """原图只允许提问学生本人、目标单位经办人与学校管理员查看。"""
+
+    if actor.role == "admin":
+        return True
+    if actor.role == "student":
+        return consultation.student_id == actor.id
+    if actor.role == "staff":
+        return actor.unit_id == consultation.unit_id
+    return False
+
+
 def image_for_reader(
     session: Session, *, key: str, actor: CurrentUser
-) -> tuple[models.Attachment, models.Consultation | None]:
-    """读取授权：公开咨询的图片（公开版本）对所有登录用户可见；未提交的原图仅上传者与管理员可见。"""
+) -> tuple[models.Attachment, models.Consultation | None, str, str]:
+    """读取授权，返回 (附件, 咨询, 实际读取的对象键, MIME)。
+
+    - 公开遮挡副本键：公开咨询对所有登录用户可读；非公开时按咨询归属授权；
+    - 原图键：已有公开遮挡副本时只允许本人／目标单位经办人／管理员读取；未打码时
+      已办结公开咨询对所有登录用户可读，否则按咨询归属授权。
+    """
 
     from consultation_service import storage
 
     if not storage.is_valid_key(key):
         raise AppError(ErrorCode.NOT_FOUND, "图片不存在")
     attachment = session.scalars(
-        select(models.Attachment).where(models.Attachment.storage_key == key)
+        select(models.Attachment).where(
+            or_(
+                models.Attachment.storage_key == key,
+                models.Attachment.public_storage_key == key,
+            )
+        )
     ).one_or_none()
     if attachment is None:
         raise AppError(ErrorCode.NOT_FOUND, "图片不存在")
     if attachment.consultation_id is None:
         if attachment.uploader_id != actor.id and actor.role != "admin":
             raise AppError(ErrorCode.NOT_FOUND, "图片不存在")
-        return attachment, None
+        return attachment, None, attachment.storage_key, attachment.mime
     consultation = _consultation_or_404(session, attachment.consultation_id)
+    if attachment.public_storage_key == key:
+        if not _is_public(consultation):
+            _load_for_actor(session, consultation.id, actor)
+        return (
+            attachment,
+            consultation,
+            attachment.public_storage_key,
+            attachment.public_mime or attachment.mime,
+        )
+    # 原图键
+    if attachment.public_storage_key is not None:
+        if not _can_view_original(consultation, actor):
+            raise AppError(ErrorCode.NOT_FOUND, "图片不存在")
+        return attachment, consultation, attachment.storage_key, attachment.mime
     if _is_public(consultation):
-        return attachment, consultation
-    return attachment, _load_for_actor(session, consultation.id, actor)
+        return attachment, consultation, attachment.storage_key, attachment.mime
+    _load_for_actor(session, consultation.id, actor)
+    return attachment, consultation, attachment.storage_key, attachment.mime
+
+
+def list_admin_consultation_images(
+    session: Session, *, actor: CurrentUser, params: PageParams
+) -> dict[str, Any]:
+    """管理员图片打码工作台：列出已办结公开且包含图片的咨询。"""
+
+    if actor.role != "admin":
+        raise AppError(ErrorCode.FORBIDDEN_ROLE, "只有学校管理员可以查看图片打码列表")
+    with_images = select(models.Attachment.consultation_id).where(
+        models.Attachment.consultation_id.is_not(None)
+    )
+    query = select(models.Consultation).where(
+        models.Consultation.id.in_(with_images),
+        models.Consultation.status == CLOSED,
+        models.Consultation.visibility == "public",
+    )
+    total = session.scalar(select(func.count()).select_from(query.subquery())) or 0
+    rows = session.scalars(
+        query.order_by(models.Consultation.closed_at.desc(), models.Consultation.id.desc())
+        .offset(params.offset)
+        .limit(params.limit)
+    )
+    items = [
+        {
+            "consultation_id": row.id,
+            "type": row.type,
+            "topic_name": row.topic_name,
+            "unit_name": row.unit_name,
+            "closed_at": _iso(row.closed_at),
+            "row_version": row.row_version,
+            "images": _admin_image_view(_attachments(session, row.id)),
+        }
+        for row in rows
+    ]
+    return build_page(items, params, total)
+
+
+def redact_image(
+    session: Session,
+    *,
+    actor: CurrentUser,
+    consultation_id: int,
+    image_id: int,
+    filename: str | None,
+    content_type: str,
+    content: bytes,
+    reason: str,
+) -> dict[str, Any]:
+    """管理员人工确认图片打码：保存公开遮挡副本，原图保持不动。"""
+
+    _require_admin(actor, "只有学校管理员可以对公开图片进行打码")
+    reason = reason.strip()
+    if len(reason) < 4:
+        raise AppError(
+            ErrorCode.VALIDATION_FAILED,
+            "原因至少 4 个字",
+            field_errors={"reason": "原因至少 4 个字"},
+        )
+    from consultation_service import storage
+
+    if content_type not in storage.ALLOWED_MIME:
+        raise AppError(ErrorCode.UNSUPPORTED_MEDIA_TYPE, "遮挡副本只支持 jpg 与 png 图片")
+    if not content:
+        raise AppError(
+            ErrorCode.VALIDATION_FAILED,
+            "遮挡副本不能为空",
+            field_errors={"file": "遮挡副本不能为空"},
+        )
+    settings = get_settings()
+    if len(content) > settings.max_image_bytes:
+        raise AppError(
+            ErrorCode.PAYLOAD_TOO_LARGE,
+            f"单张图片不能超过 {settings.max_image_bytes // 1024 // 1024} MB",
+        )
+    consultation = _consultation_or_404(session, consultation_id, for_update=True)
+    if not _is_public(consultation):
+        raise AppError(ErrorCode.CONFLICT, "只有已办结且公开的咨询可以处理公开图片")
+    attachment = session.scalars(
+        select(models.Attachment)
+        .where(
+            models.Attachment.id == image_id,
+            models.Attachment.consultation_id == consultation_id,
+        )
+        .with_for_update()
+    ).one_or_none()
+    if attachment is None:
+        raise AppError(ErrorCode.NOT_FOUND, "图片不存在")
+    before_public_key = attachment.public_storage_key
+    public_key = storage.new_key(content_type)
+    storage.save_image(public_key, content)
+    attachment.public_storage_key = public_key
+    attachment.public_mime = content_type
+    attachment.public_size_bytes = len(content)
+    attachment.redacted_at = _now()
+    attachment.redacted_by = actor.id
+    attachment.redaction_reason = reason
+    _bump(consultation)
+    _event(
+        session,
+        consultation=consultation,
+        event_type="image_redacted",
+        actor=actor,
+        reason=reason,
+        public_body="管理员已对公开图片进行遮挡处理",
+        visibility="public",
+        payload={
+            "image_id": attachment.id,
+            "original_filename": (filename or "")[:255] or None,
+            "before_value": {"public_storage_key": before_public_key},
+            "after_value": {"public_storage_key": public_key},
+        },
+    )
+    _outbox(
+        session,
+        event_type="consultation.publication.changed.v1",
+        consultation=consultation,
+        payload={"action": "replaced", "image_id": attachment.id},
+    )
+    session.flush()
+    return {
+        "consultation_id": consultation.id,
+        "image": _admin_image_view([attachment])[0],
+        "publication_action": "replaced",
+    }
 
 
 # ---------------------------------------------------------------- 视图
@@ -613,7 +1010,9 @@ def detail_view(
             else None,
             "cancelled_at": _iso(consultation.cancelled_at),
             "events": _events(session, consultation.id, include_internal=include_internal),
-            "images": _image_view(_attachments(session, consultation.id)),
+            "images": _image_view(
+                _attachments(session, consultation.id), include_redaction=True
+            ),
             # 参与者（本人／目标单位／管理员）能看到全部评价，公开厅只展示公开评价。
             "evaluations": _evaluations(session, consultation.id, public_only=False),
             "rectifications": _rectifications(session, consultation.id),
@@ -663,6 +1062,7 @@ def public_view(
         for row in _events(session, consultation.id, include_internal=True)
         if row["visibility"] == "public" and row["public_body"]
     ]
+    attachments = _attachments(session, consultation.id)
     return {
         "id": consultation.id,
         "type": consultation.type,
@@ -674,12 +1074,13 @@ def public_view(
         "answer": consultation.final_reply,
         "closed_at": _iso(consultation.closed_at),
         "created_at": _iso(consultation.created_at),
-        "redacted": consultation.redacted_at is not None,
+        "redacted": consultation.redacted_at is not None
+        or any(row.redacted_at is not None for row in attachments),
         "faq": faq,
         "events": events,
         "evaluations": _evaluations(session, consultation.id, public_only=True),
         "contact_records": _contacts(session, consultation.id, public_only=True),
-        "images": _image_view(_attachments(session, consultation.id)),
+        "images": _image_view(attachments, public=True),
     }
 
 
@@ -981,6 +1382,13 @@ def create_consultation(
         },
     )
     _outbox(session, event_type="consultation.created.v1", consultation=consultation)
+    _scan_public_text(
+        session,
+        consultation,
+        source_type="public_content",
+        source_id=None,
+        text=consultation.public_content,
+    )
     session.flush()
     return {"consultation_id": consultation.id, "status": consultation.status, "row_version": 1}
 
@@ -1035,6 +1443,14 @@ def update_consultation(
         reason=payload.reason,
         payload={"visibility": consultation.visibility},
     )
+    if payload.content is not None:
+        _scan_public_text(
+            session,
+            consultation,
+            source_type="public_content",
+            source_id=None,
+            text=consultation.public_content,
+        )
     session.flush()
     return detail_view(session, consultation, viewer="owner", actor=actor, identity=identity)
 
@@ -1080,13 +1496,21 @@ def add_message(
         image_ids=payload.image_ids,
     )
     _bump(consultation)
-    _event(
+    event = _event(
         session,
         consultation=consultation,
         event_type="message",
         actor=actor,
         body=payload.content,
         public_body=payload.content,
+    )
+    session.flush()
+    _scan_public_text(
+        session,
+        consultation,
+        source_type="timeline_event",
+        source_id=event.id,
+        text=payload.content,
     )
     session.flush()
     return detail_view(session, consultation, viewer="owner", actor=actor, identity=identity)
@@ -1458,7 +1882,7 @@ def publish_progress(
     # 阶段完成，下一阶段从本次进展开始重新计时（同一咨询后续仍可再次超时）。
     _start_stage(consultation, directory, at=now)
     _bump(consultation)
-    _event(
+    event = _event(
         session,
         consultation=consultation,
         event_type="progress",
@@ -1468,6 +1892,14 @@ def publish_progress(
         visibility="public",
     )
     _outbox(session, event_type="consultation.progress_changed.v1", consultation=consultation)
+    session.flush()
+    _scan_public_text(
+        session,
+        consultation,
+        source_type="timeline_event",
+        source_id=event.id,
+        text=payload.content,
+    )
     session.flush()
     return {"consultation_id": consultation.id, "status": consultation.status}
 
@@ -1497,7 +1929,7 @@ def final_reply(
         unresolved.resolution = payload.content
         unresolved.resolved_at = _now()
     _bump(consultation)
-    _event(
+    event = _event(
         session,
         consultation=consultation,
         event_type="final_reply",
@@ -1514,6 +1946,14 @@ def final_reply(
             consultation=consultation,
             payload={"action": "published"},
         )
+    session.flush()
+    _scan_public_text(
+        session,
+        consultation,
+        source_type="final_reply",
+        source_id=event.id,
+        text=payload.content,
+    )
     session.flush()
     return {"consultation_id": consultation.id, "status": consultation.status}
 
@@ -1552,6 +1992,12 @@ def withdraw_reply(
         event_type="consultation.publication.changed.v1",
         consultation=consultation,
         payload={"action": "retracted"},
+    )
+    _supersede_consultation_findings(
+        session,
+        consultation.id,
+        reason="最终答复已撤回，提示自动失效",
+        source_type="final_reply",
     )
     session.flush()
     return {"consultation_id": consultation.id, "status": consultation.status}
@@ -1702,7 +2148,7 @@ def add_rectification(
         consultation.closed_at = None
         _start_stage(consultation, directory, at=now)
     _bump(consultation)
-    _event(
+    event = _event(
         session,
         consultation=consultation,
         event_type="rectification",
@@ -1712,6 +2158,14 @@ def add_rectification(
         payload={"round": rectification.round, "initiator": initiator},
     )
     _outbox(session, event_type="consultation.progress_changed.v1", consultation=consultation)
+    session.flush()
+    _scan_public_text(
+        session,
+        consultation,
+        source_type="timeline_event",
+        source_id=event.id,
+        text=payload.description,
+    )
     session.flush()
     return {
         "consultation_id": consultation.id,
@@ -1891,6 +2345,14 @@ def direct_update(
         reason=payload.reason,
         payload={"by": "admin"},
     )
+    if payload.content is not None:
+        _scan_public_text(
+            session,
+            consultation,
+            source_type="public_content",
+            source_id=None,
+            text=consultation.public_content,
+        )
     session.flush()
     return {"consultation_id": consultation.id, "row_version": consultation.row_version}
 
@@ -2140,9 +2602,20 @@ def decide_privacy_request(
             consultation.public_content = payload.redacted_content
             consultation.redacted_at = _now()
             action = "replaced"
+            _supersede_consultation_findings(
+                session,
+                consultation.id,
+                reason="已通过人工隐私申请处理，自动提示失效",
+                source_type="public_content",
+            )
         else:
             consultation.visibility = "restricted"
             action = "retracted"
+            _supersede_consultation_findings(
+                session,
+                consultation.id,
+                reason="已通过人工隐私申请转为受限可见，自动提示失效",
+            )
         _bump(consultation)
     request.status = payload.status
     request.decided_by = actor.id
@@ -2169,3 +2642,287 @@ def decide_privacy_request(
         )
     session.flush()
     return {"request": _privacy_view(request), "publication_action": action}
+
+
+# ---------------------------------------------------------------- 敏感信息提示管理（仅管理员）
+
+
+def _finding_for_update(session: Session, finding_id: int) -> models.SensitiveFinding:
+    row = session.scalars(
+        select(models.SensitiveFinding)
+        .where(models.SensitiveFinding.id == finding_id)
+        .with_for_update()
+    ).one_or_none()
+    if row is None:
+        raise AppError(ErrorCode.NOT_FOUND, "敏感信息提示不存在")
+    if row.status != "pending":
+        raise AppError(ErrorCode.CONFLICT, "该提示已处理")
+    return row
+
+
+def _require_admin(actor: CurrentUser, message: str) -> None:
+    if actor.role != "admin":
+        raise AppError(ErrorCode.FORBIDDEN_ROLE, message)
+
+
+def list_sensitive_findings(
+    session: Session,
+    *,
+    actor: CurrentUser,
+    params: PageParams,
+    status: str | None = None,
+) -> dict[str, Any]:
+    _require_admin(actor, "只有学校管理员可以查看敏感信息提示")
+    query = select(models.SensitiveFinding)
+    if status:
+        if status not in models.SENSITIVE_STATUSES:
+            raise AppError(
+                ErrorCode.VALIDATION_FAILED,
+                "状态取值不合法",
+                field_errors={"status": "取值不合法"},
+            )
+        query = query.where(models.SensitiveFinding.status == status)
+    total = session.scalar(select(func.count()).select_from(query.subquery())) or 0
+    rows = session.scalars(
+        query.order_by(models.SensitiveFinding.id.desc())
+        .offset(params.offset)
+        .limit(params.limit)
+    )
+    return build_page([_finding_view(session, row) for row in rows], params, total)
+
+
+def _apply_finding_public_text(
+    session: Session,
+    consultation: models.Consultation,
+    row: models.SensitiveFinding,
+    new_text: str,
+) -> str:
+    """把新的公开文本写回提示对应的公开版本，返回修改前公开文本；内部原文不动。"""
+
+    if row.source_type == "public_content":
+        before = consultation.public_content or ""
+        consultation.public_content = new_text
+        consultation.redacted_at = _now()
+        return before
+    if row.source_type == "timeline_event":
+        event = (
+            session.scalars(
+                select(models.TimelineEvent)
+                .where(
+                    models.TimelineEvent.id == row.source_id,
+                    models.TimelineEvent.consultation_id == consultation.id,
+                )
+                .with_for_update()
+            ).one_or_none()
+            if row.source_id is not None
+            else None
+        )
+        if event is None:
+            raise AppError(ErrorCode.CONFLICT, "提示对应的公开内容已不存在")
+        before = event.public_body or ""
+        event.public_body = new_text
+        return before
+    # final_reply：同时更新咨询最终答复与对应公开事件，原始答复保留在事件 body 中。
+    if not consultation.final_reply:
+        raise AppError(ErrorCode.CONFLICT, "提示对应的最终答复已不存在")
+    before = consultation.final_reply
+    event = (
+        session.scalars(
+            select(models.TimelineEvent)
+            .where(
+                models.TimelineEvent.id == row.source_id,
+                models.TimelineEvent.consultation_id == consultation.id,
+            )
+            .with_for_update()
+        ).one_or_none()
+        if row.source_id is not None
+        else None
+    )
+    if event is None:
+        event = session.scalars(
+            select(models.TimelineEvent)
+            .where(
+                models.TimelineEvent.consultation_id == consultation.id,
+                models.TimelineEvent.event_type == "final_reply",
+            )
+            .order_by(models.TimelineEvent.id.desc())
+            .with_for_update()
+        ).first()
+    consultation.final_reply = new_text
+    consultation.redacted_at = _now()
+    if event is not None:
+        event.public_body = new_text
+    return before
+
+
+def redact_sensitive_finding(
+    session: Session, *, actor: CurrentUser, finding_id: int, payload
+) -> dict[str, Any]:
+    """管理员人工确认打码：只替换对应公开版本，保留内部原文与前后值。"""
+
+    _require_admin(actor, "只有学校管理员可以确认打码")
+    row = _finding_for_update(session, finding_id)
+    consultation = _consultation_or_404(session, row.consultation_id, for_update=True)
+    before_text = _apply_finding_public_text(session, consultation, row, payload.redacted_content)
+
+    row.status = "resolved"
+    row.resolution_action = "redact"
+    row.resolved_by = actor.id
+    row.resolved_at = _now()
+    row.resolution_reason = payload.reason
+    _bump(consultation)
+    _event(
+        session,
+        consultation=consultation,
+        event_type="privacy_decided",
+        actor=actor,
+        reason=payload.reason,
+        public_body="管理员已确认对公开内容进行打码处理",
+        payload={
+            "finding_id": row.id,
+            "action": "redact",
+            "source_type": row.source_type,
+            "source_id": row.source_id,
+            "before_value": {"public_text": before_text},
+            "after_value": {"public_text": payload.redacted_content},
+        },
+    )
+    _outbox(
+        session,
+        event_type="consultation.publication.changed.v1",
+        consultation=consultation,
+        payload={
+            "action": "replaced",
+            "finding_id": row.id,
+            "source_type": row.source_type,
+            "source_id": row.source_id,
+        },
+    )
+    session.flush()
+    return {"finding": _finding_view(session, row), "publication_action": "replaced"}
+
+
+def update_sensitive_finding_public_text(
+    session: Session, *, actor: CurrentUser, finding_id: int, payload
+) -> dict[str, Any]:
+    """确认处理后再次修改当前公开文本；内部原文不动，并保留前后值与原因。"""
+
+    _require_admin(actor, "只有学校管理员可以修改公开文本")
+    row = session.scalars(
+        select(models.SensitiveFinding)
+        .where(models.SensitiveFinding.id == finding_id)
+        .with_for_update()
+    ).one_or_none()
+    if row is None:
+        raise AppError(ErrorCode.NOT_FOUND, "敏感信息提示不存在")
+    if row.status == "superseded":
+        raise AppError(ErrorCode.CONFLICT, "该提示已失效，不能修改对应公开文本")
+    consultation = _consultation_or_404(session, row.consultation_id, for_update=True)
+    before_text = _apply_finding_public_text(session, consultation, row, payload.public_text)
+    if row.status in ("pending", "ignored"):
+        row.status = "resolved"
+        row.resolution_action = "redact"
+        row.resolved_by = actor.id
+        row.resolved_at = _now()
+        row.resolution_reason = payload.reason
+    _bump(consultation)
+    _event(
+        session,
+        consultation=consultation,
+        event_type="privacy_decided",
+        actor=actor,
+        reason=payload.reason,
+        public_body="管理员已修改公开内容",
+        payload={
+            "finding_id": row.id,
+            "action": "edit_public_text",
+            "source_type": row.source_type,
+            "source_id": row.source_id,
+            "before_value": {"public_text": before_text},
+            "after_value": {"public_text": payload.public_text},
+        },
+    )
+    _outbox(
+        session,
+        event_type="consultation.publication.changed.v1",
+        consultation=consultation,
+        payload={
+            "action": "replaced",
+            "finding_id": row.id,
+            "source_type": row.source_type,
+            "source_id": row.source_id,
+        },
+    )
+    session.flush()
+    return {"finding": _finding_view(session, row), "publication_action": "replaced"}
+
+
+def restrict_sensitive_finding(
+    session: Session, *, actor: CurrentUser, finding_id: int, payload
+) -> dict[str, Any]:
+    """管理员人工确认转受限可见：咨询移出公开厅并保留原因与前后值。"""
+
+    _require_admin(actor, "只有学校管理员可以转为受限可见")
+    row = _finding_for_update(session, finding_id)
+    consultation = _consultation_or_404(session, row.consultation_id, for_update=True)
+    before_visibility = consultation.visibility
+    consultation.visibility = "restricted"
+    row.status = "resolved"
+    row.resolution_action = "restrict"
+    row.resolved_by = actor.id
+    row.resolved_at = _now()
+    row.resolution_reason = payload.reason
+    _supersede_consultation_findings(
+        session,
+        consultation.id,
+        reason="咨询已转为受限可见，其余提示自动失效",
+        exclude_id=row.id,
+    )
+    _bump(consultation)
+    _event(
+        session,
+        consultation=consultation,
+        event_type="privacy_decided",
+        actor=actor,
+        reason=payload.reason,
+        public_body="管理员已将咨询调整为受限可见",
+        payload={
+            "finding_id": row.id,
+            "action": "restrict",
+            "before_value": {"visibility": before_visibility},
+            "after_value": {"visibility": "restricted"},
+        },
+    )
+    _outbox(
+        session,
+        event_type="consultation.publication.changed.v1",
+        consultation=consultation,
+        payload={"action": "retracted", "finding_id": row.id},
+    )
+    session.flush()
+    return {"finding": _finding_view(session, row), "publication_action": "retracted"}
+
+
+def ignore_sensitive_finding(
+    session: Session, *, actor: CurrentUser, finding_id: int, payload
+) -> dict[str, Any]:
+    """管理员忽略提示：记录原因，不修改任何公开版本或可见范围。"""
+
+    _require_admin(actor, "只有学校管理员可以忽略敏感信息提示")
+    row = _finding_for_update(session, finding_id)
+    consultation = _consultation_or_404(session, row.consultation_id)
+    row.status = "ignored"
+    row.resolution_action = "ignore"
+    row.resolved_by = actor.id
+    row.resolved_at = _now()
+    row.resolution_reason = payload.reason
+    _event(
+        session,
+        consultation=consultation,
+        event_type="privacy_decided",
+        actor=actor,
+        reason=payload.reason,
+        payload={"finding_id": row.id, "action": "ignore"},
+    )
+    session.flush()
+    return {"finding": _finding_view(session, row), "publication_action": "none"}

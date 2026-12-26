@@ -101,7 +101,7 @@ function formatTime(value: string): string {
   <div class="page-card">
     <h2>消息中心</h2>
     <div class="toolbar">
-      <el-select v-model="messageType" style="width: 150px" @change="search">
+      <el-select v-model="messageType" aria-label="按消息类型筛选" style="width: 150px" @change="search">
         <el-option v-for="option in typeOptions" :key="option.value" :label="option.label" :value="option.value" />
       </el-select>
       <el-checkbox v-model="unreadOnly" @change="search">只看未读</el-checkbox>

@@ -52,6 +52,7 @@ def create_app() -> FastAPI:
         log_level=settings.log_level,
         lifespan=lifespan,
         health_checks=[("database", get_database().check)],
+        database=get_database(),
     )
     app.include_router(chat_router)
     app.include_router(conversations_router)

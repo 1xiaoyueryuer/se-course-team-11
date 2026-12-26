@@ -1954,13 +1954,14 @@ def publish_progress(
     # 阶段完成，下一阶段从本次进展开始重新计时（同一咨询后续仍可再次超时）。
     _start_stage(consultation, directory, at=now)
     _bump(consultation)
+    public_text = payload.public_body or payload.content
     event = _event(
         session,
         consultation=consultation,
         event_type="progress",
         actor=actor,
         body=payload.content,
-        public_body=payload.content,
+        public_body=public_text,
         visibility="public",
     )
     _outbox(session, event_type="consultation.progress_changed.v1", consultation=consultation)
@@ -1970,7 +1971,7 @@ def publish_progress(
         consultation,
         source_type="timeline_event",
         source_id=event.id,
-        text=payload.content,
+        text=public_text,
     )
     session.flush()
     return {"consultation_id": consultation.id, "status": consultation.status}
@@ -1983,7 +1984,8 @@ def final_reply(
     _require_handler(consultation, actor)
     _require_open_for_handling(consultation)
     _check_expected(consultation, payload.expected_version)
-    consultation.final_reply = payload.content
+    public_text = payload.public_body or payload.content
+    consultation.final_reply = public_text
     if consultation.first_reply_at is None:
         consultation.first_reply_at = _now()
     consultation.status = CLOSED
@@ -2007,7 +2009,7 @@ def final_reply(
         event_type="final_reply",
         actor=actor,
         body=payload.content,
-        public_body=payload.content,
+        public_body=public_text,
         visibility="public",
     )
     _outbox(session, event_type="consultation.replied.v1", consultation=consultation)
@@ -2024,7 +2026,7 @@ def final_reply(
         consultation,
         source_type="final_reply",
         source_id=event.id,
-        text=payload.content,
+        text=public_text,
     )
     session.flush()
     return {"consultation_id": consultation.id, "status": consultation.status}

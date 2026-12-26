@@ -1,17 +1,20 @@
-"""目录种子：单位与学院（58 条）、咨询主题（12 条）与答复时限默认版本。
+"""目录种子：单位与学院（58 条）、咨询主题（12 条）、默认主题—单位关联、工作日历例外与答复时限默认版本。
 
 用法（仓库根目录，需先迁移）::
 
     uv run --project backend python -m directory_service.seed
 
-数据来源是本目录 ``seeds/units.csv``（课程演示用的模拟部门／学院清单）与 ``topics.csv``。
+数据来源是本目录 ``seeds/units.csv``（课程演示用的模拟部门／学院清单）、``topics.csv``
+与 ``calendar_*.csv``（国务院办公厅公布的法定节假日及调休安排）。
 按编码幂等：已存在的条目只报告不覆盖，管理端后续的启停用与改名不会被种子回滚。
 默认主题—单位关联按 ``(topic_id, unit_id)`` 幂等：缺失时创建为启用，已存在的关联保留管理员设置的启用／停用状态。
+工作日历按日期幂等：只补齐缺失的例外项，已存在的日期保留管理员设置的判定与说明。
 """
 
 import argparse
 import csv
 import sys
+from datetime import date
 from pathlib import Path
 
 from sqlalchemy import func, select
@@ -139,6 +142,72 @@ def seed_topic_units(session) -> list[tuple[str, str]]:
     return results
 
 
+def load_calendar_rows() -> list[dict]:
+    """读取全部年度节假日 CSV；日期唯一，布尔值与说明需合法。"""
+
+    rows: list[dict] = []
+    seen: dict[date, str] = {}
+    for path in sorted(SEEDS_DIR.glob("calendar_*.csv")):
+        with path.open(encoding="utf-8", newline="") as handle:
+            for line_no, row in enumerate(csv.DictReader(handle), start=2):
+                raw_date = (row.get("date") or "").strip()
+                if not raw_date:
+                    continue
+                try:
+                    day = date.fromisoformat(raw_date)
+                except ValueError as exc:
+                    raise SystemExit(f"{path.name} 第 {line_no} 行日期无效：{raw_date!r}") from exc
+                if day in seen:
+                    raise SystemExit(f"节假日日期重复：{day.isoformat()}（{seen[day]} 与 {path.name}）")
+                seen[day] = path.name
+                raw_flag = (row.get("is_workday") or "").strip().lower()
+                if raw_flag not in {"true", "false"}:
+                    raise SystemExit(
+                        f"{path.name} 第 {line_no} 行 is_workday 须为 true／false：{raw_flag!r}"
+                    )
+                note = (row.get("note") or "").strip()
+                if len(note) > 200:
+                    raise SystemExit(f"{path.name} 第 {line_no} 行说明超过 200 字")
+                rows.append(
+                    {"date": day, "is_workday": raw_flag == "true", "note": note or None}
+                )
+    return rows
+
+
+def seed_calendar(session) -> list[tuple[str, str]]:
+    """幂等预置法定节假日与调休；已存在的日期不覆盖管理员设置的判定和说明。"""
+
+    rows = load_calendar_rows()
+    if not rows:
+        return []
+    dates = [row["date"] for row in rows]
+    existing = {
+        rule.date: rule
+        for rule in session.scalars(
+            select(models.CalendarRule).where(models.CalendarRule.date.in_(dates))
+        )
+    }
+    results: list[tuple[str, str]] = []
+    for row in rows:
+        day = row["date"]
+        label = day.isoformat()
+        rule = existing.get(day)
+        if rule is not None:
+            state = "工作日" if rule.is_workday else "休息"
+            results.append((label, f"已存在（{state}，保留现状）"))
+            continue
+        session.add(
+            models.CalendarRule(
+                date=day,
+                is_workday=row["is_workday"],
+                note=row["note"],
+            )
+        )
+        session.flush()
+        results.append((label, "已创建（工作日）" if row["is_workday"] else "已创建（休息）"))
+    return results
+
+
 def ensure_deadline(session) -> str:
     count = session.scalar(select(func.count()).select_from(models.DeadlineSetting)) or 0
     if count:
@@ -162,14 +231,19 @@ def main(argv: list[str] | None = None) -> int:
         unit_results = seed_units(session, units)
         topic_results = seed_topics(session, topics)
         topic_unit_results = seed_topic_units(session)
+        calendar_results = seed_calendar(session)
         deadline_result = ensure_deadline(session)
     if not args.quiet:
-        for code, result in unit_results + topic_results:
+        for code, result in unit_results + topic_results + topic_unit_results + calendar_results:
             print(f"{code}\t{result}")
     created_links = sum(1 for _, result in topic_unit_results if result.startswith("已创建"))
+    created_calendar = sum(1 for _, result in calendar_results if result.startswith("已创建"))
     print(
         f"单位：共 {len(unit_results)} 条；主题：共 {len(topic_results)} 条；"
         f"默认主题—单位关联：共 {len(topic_unit_results)} 条（新增 {created_links}，"
+        f"已存在 {len(topic_unit_results) - created_links}）；"
+        f"工作日历例外：共 {len(calendar_results)} 条（新增 {created_calendar}，"
+        f"已存在 {len(calendar_results) - created_calendar}）；时限设置：{deadline_result}"
     )
     return 0
 

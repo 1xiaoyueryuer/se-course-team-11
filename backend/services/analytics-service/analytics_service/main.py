@@ -50,6 +50,7 @@ def create_app() -> FastAPI:
         log_level=settings.log_level,
         lifespan=lifespan,
         health_checks=[("database", get_database().check)],
+        database=get_database(),
     )
     admin = require_roles("admin", secret_getter=lambda: settings.jwt_secret)
 

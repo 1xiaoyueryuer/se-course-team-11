@@ -74,11 +74,13 @@ class SupplementRequest(Request):
 
 class ProgressRequest(Request):
     content: ShortBody
+    public_body: ShortBody | None = None
     expected_version: int | None = Field(default=None, ge=1)
 
 
 class FinalReplyRequest(Request):
     content: ReplyBody
+    public_body: ReplyBody | None = None
     expected_version: int | None = Field(default=None, ge=1)
 
 

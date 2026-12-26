@@ -176,7 +176,9 @@ def test_me_requires_token_and_returns_no_password(platform: Platform) -> None:
     assert "password" not in me.text
 
 
-def test_student_updates_own_identity_category_from_profile(platform: Platform) -> None:
+def test_student_updates_own_phone_from_profile_identity_category_readonly(
+    platform: Platform,
+) -> None:
     admin = admin_token(platform)
     created = create_account(
         platform,
@@ -184,47 +186,63 @@ def test_student_updates_own_identity_category_from_profile(platform: Platform) 
         role="student",
         identity_category="本科生",
         student_no=unique("SN"),
+        phone="13900001111",
     )
     assert created.status_code == 201, created.text
+    user_id = created.json()["user_id"]
     username = created.json()["username"]
     token = login(platform, username, "create-password-123").json()["access_token"]
 
     updated = httpx.patch(
         f"{platform.gateway_url}/api/v1/auth/me",
         headers=auth(token),
+        json={"phone": "13912345678"},
         timeout=15,
     )
     assert updated.status_code == 200, updated.text
+    body = updated.json()
+    assert body["phone"] == "13912345678"
+    assert body["has_phone"] is True
+    assert body["identity_category"] == "本科生"
     me = httpx.get(f"{platform.gateway_url}/api/v1/auth/me", headers=auth(token), timeout=15)
+    assert me.json()["phone"] == "13912345678"
+    assert me.json()["identity_category"] == "本科生"
 
+    cleared = httpx.patch(
+        f"{platform.gateway_url}/api/v1/auth/me",
+        headers=auth(token),
+        json={"phone": None},
+        timeout=15,
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["phone"] is None
+    assert cleared.json()["has_phone"] is False
+
+    for invalid in ("123", "abc", "", "123456789012345678901"):
         bad = httpx.patch(
             f"{platform.gateway_url}/api/v1/auth/me",
             headers=auth(token),
+            json={"phone": invalid},
             timeout=15,
         )
         assert bad.status_code == 422, bad.text
+        assert "phone" in bad.json()["field_errors"]
+
+    readonly = httpx.patch(
+        f"{platform.gateway_url}/api/v1/auth/me",
+        headers=auth(token),
         json={"identity_category": "硕士研究生"},
         timeout=15,
     )
-    assert updated.status_code == 200, updated.text
-    assert updated.json()["identity_category"] == "硕士研究生"
-    me = httpx.get(f"{platform.gateway_url}/api/v1/auth/me", headers=auth(token), timeout=15)
-    assert me.json()["identity_category"] == "硕士研究生"
-
-    for invalid in ("研究生", "工作人员", ""):
-        bad = httpx.patch(
-            f"{platform.gateway_url}/api/v1/auth/me",
-            headers=auth(token),
-            json={"identity_category": invalid},
-            timeout=15,
-        )
-        assert bad.status_code == 422, bad.text
-        assert "identity_category" in bad.json()["field_errors"]
+    assert readonly.status_code == 422, readonly.text
+    assert "identity_category" in readonly.json()["field_errors"]
+    still = httpx.get(f"{platform.gateway_url}/api/v1/auth/me", headers=auth(token), timeout=15)
+    assert still.json()["identity_category"] == "本科生"
 
     extra = httpx.patch(
         f"{platform.gateway_url}/api/v1/auth/me",
         headers=auth(token),
-        json={"identity_category": "本科生", "role": "admin"},
+        json={"phone": "13912345678", "role": "admin"},
         timeout=15,
     )
     assert extra.status_code == 422
@@ -233,12 +251,26 @@ def test_student_updates_own_identity_category_from_profile(platform: Platform) 
     forbidden = httpx.patch(
         f"{platform.gateway_url}/api/v1/auth/me",
         headers=auth(staff_token),
-        json={"identity_category": "本科生"},
+        json={"phone": "13912345678"},
         timeout=15,
     )
     assert forbidden.status_code == 403
     assert forbidden.json()["code"] == "FORBIDDEN_ROLE"
 
+    audits = httpx.get(
+        f"{platform.gateway_url}/api/v1/admin/users/{user_id}/audits",
+        headers=auth(admin),
+        timeout=15,
+    )
+    assert audits.status_code == 200, audits.text
+    profile_audits = [
+        item for item in audits.json()["items"] if item["action"] == "update_profile"
+    ]
+    assert {item["reason"] for item in profile_audits} >= {"本人修改手机号", "本人清除手机号"}
+    assert any(
+        item["after_value"]["phone_masked"] == "139****5678" for item in profile_audits
+    )
+    assert "13912345678" not in audits.text
 
 
 @pytest.mark.parametrize("username", ["student01", "staff01"])

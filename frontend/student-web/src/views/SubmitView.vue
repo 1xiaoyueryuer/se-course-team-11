@@ -168,7 +168,7 @@ async function submit(): Promise<void> {
       idempotencyKey,
     )
     ElMessage.success('咨询已提交')
-    await router.replace({ name: 'mine-detail', params: { id: created.id } })
+    await router.replace({ name: 'mine-detail', params: { id: created.consultation_id } })
   } catch (error) {
     const apiError = toApiError(error)
     errorMessage.value = apiError.message

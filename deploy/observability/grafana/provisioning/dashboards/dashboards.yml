@@ -1,0 +1,11 @@
+apiVersion: 1
+
+providers:
+  - name: se-course-dashboards
+    orgId: 1
+    folder: 校园事务
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards

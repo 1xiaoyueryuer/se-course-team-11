@@ -232,7 +232,7 @@ h2 {
 
 .subtitle {
   margin: 12px 0 34px;
-  color: #7a8497;
+  color: #5f6b7d;
   line-height: 1.6;
 }
 
@@ -243,7 +243,7 @@ h2 {
 
 .hint {
   margin-top: 22px;
-  color: #98a1b2;
+  color: #5f6b7d;
   font-size: 13px;
   text-align: center;
 }

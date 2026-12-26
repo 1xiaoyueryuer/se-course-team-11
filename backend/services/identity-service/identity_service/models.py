@@ -107,6 +107,23 @@ class AuthHandoff(Base):
     user_agent: Mapped[str | None] = mapped_column(String(128))
 
 
+class LoginGuard(Base):
+    """按规范化用户名记录连续登录失败次数与临时锁定截止时间。
+
+    未知用户名与已存在账号使用同一张表，避免通过锁定行为枚举账号。
+    """
+
+    __tablename__ = "login_guards"
+
+    username_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    failed_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    first_failed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+
 class UserAudit(Base):
     __tablename__ = "user_audits"
 

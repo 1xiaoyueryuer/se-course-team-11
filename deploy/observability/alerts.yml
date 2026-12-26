@@ -1,0 +1,121 @@
+groups:
+  - name: se-course-availability
+    rules:
+      - alert: ServiceDown
+        expr: up == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "服务 {{ $labels.job }} 不可用"
+          description: "Prometheus 已连续 30 秒无法抓取 {{ $labels.instance }}（{{ $labels.job }}）。"
+      - alert: DatabaseUnavailable
+        expr: se_course_database_up == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.service }} 数据库不可用"
+          description: "{{ $labels.service }} 上报 se_course_database_up=0 已超过 30 秒。"
+      - alert: UpstreamUnhealthy
+        expr: se_course_upstream_up == 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "网关上游 {{ $labels.upstream }} 不健康"
+          description: "网关上游 {{ $labels.upstream }} 健康检查连续失败，已持续 1 分钟。"
+      - alert: ServiceTargetMissing
+        expr: absent(up{job=~"gateway|identity|directory|consultation|notification|analytics|ai"})
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "未采集到业务服务指标"
+          description: "Prometheus 没有发现任何校园事务服务抓取目标。"
+
+  - name: se-course-quality
+    rules:
+      - alert: HighErrorRate
+        expr: |
+          sum by (service, job) (rate(se_course_http_requests_total{status=~"5.."}[5m]))
+          /
+          clamp_min(sum by (service, job) (rate(se_course_http_requests_total[5m])), 0.001)
+          > 0.05
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }} 5xx 错误率超过 5%"
+          description: "{{ $labels.service }} 近 5 分钟 5xx 请求占比为 {{ $value | humanizePercentage }}。"
+      - alert: HighLatencyP95
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le, service, job) (rate(se_course_http_request_duration_seconds_bucket[5m]))
+          ) > 2
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }} P95 延迟超过 2 秒"
+          description: "{{ $labels.service }} 近 5 分钟 P95 请求耗时为 {{ $value | humanizeDuration }}。"
+      - alert: DatabasePoolExhausted
+        expr: |
+          sum by (service, job) (se_course_db_pool_connections{state="checked_out"})
+          /
+          clamp_min(sum by (service, job) (se_course_db_pool_connections{state="capacity"}), 1)
+          > 0.9
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }} 数据库连接池占用超过 90%"
+          description: "{{ $labels.service }} 连接池已接近耗尽，请检查慢查询或连接泄漏。"
+      - alert: HighProcessMemory
+        expr: se_course_process_resident_memory_bytes > 512 * 1024 * 1024
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }} 进程内存超过 512 MiB"
+          description: "{{ $labels.service }} 进程 RSS 为 {{ $value | humanize1024 }}B，请检查内存增长。"
+      - alert: HostDiskSpaceLow
+        expr: |
+          node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|vfat"}
+          /
+          node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|vfat"}
+          < 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "主机磁盘剩余空间不足 10%"
+          description: "挂载点 {{ $labels.mountpoint }} 可用空间低于 10%。"
+
+  - name: se-course-business
+    rules:
+      - alert: NotificationQueueBacklog
+        expr: se_course_dispatch_tasks{status="pending"} > 100
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "通知任务积压超过 100 条"
+          description: "notification-service 待处理 dispatch_tasks 为 {{ $value }}。"
+      - alert: ConsultationOutboxBacklog
+        expr: se_course_outbox_unconsumed > 100
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "咨询 outbox 未消费事件超过 100 条"
+          description: "consultation-service 未确认 outbox 事件为 {{ $value }}。"
+      - alert: LoginLockoutsActive
+        expr: se_course_login_lockouts_active > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "存在被临时锁定的登录账号"
+          description: "identity-service 当前有 {{ $value }} 个账号处于登录失败锁定状态。"

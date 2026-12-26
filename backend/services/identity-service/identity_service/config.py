@@ -19,6 +19,25 @@ class Settings(CommonSettings):
         validation_alias="IDENTITY_REFRESH_TTL_DAYS",
         description="刷新令牌有效期（天）",
     )
+    login_max_failures: int = Field(
+        default=5,
+        ge=1,
+        le=100,
+        validation_alias="IDENTITY_LOGIN_MAX_FAILURES",
+        description="窗口内连续登录失败达到该次数后临时锁定",
+    )
+    login_failure_window_seconds: int = Field(
+        default=900,
+        ge=1,
+        validation_alias="IDENTITY_LOGIN_FAILURE_WINDOW_SECONDS",
+        description="登录失败计数窗口（秒）",
+    )
+    login_lock_seconds: int = Field(
+        default=900,
+        ge=1,
+        validation_alias="IDENTITY_LOGIN_LOCK_SECONDS",
+        description="达到失败阈值后的临时锁定时长（秒）",
+    )
 
 
 @lru_cache

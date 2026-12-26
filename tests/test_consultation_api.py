@@ -608,6 +608,66 @@ def test_progress_reply_and_public_version(
         assert "phone" not in jsonlib.dumps(event["payload"])
 
 
+def test_progress_and_reply_public_version_can_differ_from_internal(
+    platform: Platform, student_one: str, staff_a: str, directory_context: dict
+) -> None:
+    consultation_id = submitted_id(
+        platform, student_one, directory_context, visibility="public"
+    )
+    assert post(platform, staff_a, f"/api/v1/consultations/{consultation_id}/claim").status_code == 200
+    internal_progress = "内部进展：已联系维修班组并核对值班记录。"
+    public_progress = "公开进展：已联系维修班组，预计两天内上门处理。"
+    invalid = post(
+        platform,
+        staff_a,
+        f"/api/v1/consultations/{consultation_id}/progress",
+        {"content": "有效进展内容", "public_body": "短"},
+    )
+    assert invalid.status_code == 422
+    progress = post(
+        platform,
+        staff_a,
+        f"/api/v1/consultations/{consultation_id}/progress",
+        {"content": internal_progress, "public_body": public_progress},
+    )
+    assert progress.status_code == 200, progress.text
+
+    internal_reply = "内部答复：已更换故障电容并完成线路复测，内部工单编号 A-01。"
+    public_reply = "公开答复：空调已完成检修并恢复正常运行。"
+    reply = post(
+        platform,
+        staff_a,
+        f"/api/v1/consultations/{consultation_id}/final-reply",
+        {"content": internal_reply, "public_body": public_reply},
+    )
+    assert reply.status_code == 200, reply.text
+
+    public_body = get(
+        platform, student_one, f"/api/v1/public/consultations/{consultation_id}"
+    ).json()
+    assert public_body["answer"] == public_reply
+    progress_texts = [
+        event["text"]
+        for event in public_body["events"]
+        if event["event_type"] == "progress"
+    ]
+    assert public_progress in progress_texts
+    public_text = jsonlib.dumps(public_body, ensure_ascii=False)
+    assert internal_progress not in public_text
+    assert internal_reply not in public_text
+
+    staff_detail = _unit_consultation(platform, staff_a, consultation_id)
+    progress_event = next(
+        event for event in staff_detail["events"] if event["event_type"] == "progress"
+    )
+    assert progress_event["body"] == internal_progress
+    assert progress_event["public_body"] == public_progress
+    reply_event = next(
+        event for event in staff_detail["events"] if event["event_type"] == "final_reply"
+    )
+    assert reply_event["body"] == internal_reply
+    assert reply_event["public_body"] == public_reply
+    assert staff_detail["final_reply"] == public_reply
 
 
 def test_phone_snapshot_and_contact_rules(

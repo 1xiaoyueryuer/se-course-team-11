@@ -1,0 +1,17 @@
+.git
+.gitignore
+.idea
+.vscode
+**/node_modules
+**/dist
+frontend/admin-web/public/tesseract
+**/.venv
+**/__pycache__
+**/*.pyc
+work
+data
+docs
+tests
+tools
+scripts
+*.log

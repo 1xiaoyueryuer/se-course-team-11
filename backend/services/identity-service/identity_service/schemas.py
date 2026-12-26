@@ -43,11 +43,11 @@ class LogoutRequest(RefreshRequest):
 
 
 class ProfileUpdateRequest(BaseModel):
-    """学生在个人中心可修改的本人资料：当前仅身份类别（限三类）。"""
+    """学生在个人中心可修改的本人资料：仅手机号；身份类别等字段只读。"""
 
     model_config = ConfigDict(extra="forbid")
 
-    identity_category: Literal["本科生", "硕士研究生", "博士研究生"]
+    phone: Phone | None
 
 
 Role = Literal["student", "staff", "admin"]

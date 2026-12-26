@@ -10,6 +10,7 @@ from datetime import date, timedelta
 
 import httpx
 import pytest
+import sqlalchemy as sa
 
 from conftest import Platform
 
@@ -206,6 +207,109 @@ def test_calendar_default_weekend_rule(platform: Platform, student: str) -> None
     assert flags["2026-03-02"] is True
 
 
+def test_seeded_real_holiday_and_adjusted_workdays(platform: Platform, student: str) -> None:
+    """2026／2027 年国务院办公厅节假日与调休已作为工作日历例外预置，并标注来源。"""
+
+    def window(start: str, end: str) -> dict:
+        response = httpx.get(
+            f"{platform.gateway_url}/api/v1/calendar?start={start}&end={end}",
+            headers=auth(student),
+            timeout=15,
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    new_year = window("2026-01-01", "2026-01-04")
+    assert new_year["workday_count"] == 1
+    assert {day["date"]: day["is_workday"] for day in new_year["days"]} == {
+        "2026-01-01": False,
+        "2026-01-02": False,
+        "2026-01-03": False,
+        "2026-01-04": True,
+    }
+    assert all("国办发明电〔2025〕7号" in (day["note"] or "") for day in new_year["days"])
+
+    spring = window("2026-02-14", "2026-02-23")
+    assert spring["workday_count"] == 1
+    spring_flags = {day["date"]: day["is_workday"] for day in spring["days"]}
+    assert spring_flags["2026-02-14"] is True
+    assert all(
+        not spring_flags[day] for day in spring_flags if day != "2026-02-14"
+    )
+
+    labor = window("2026-05-01", "2026-05-09")
+    assert labor["workday_count"] == 4
+    labor_flags = {day["date"]: day["is_workday"] for day in labor["days"]}
+    assert all(not labor_flags[f"2026-05-0{day}"] for day in range(1, 6))
+    assert labor_flags["2026-05-09"] is True
+
+    national = window("2026-09-20", "2026-10-10")
+    assert national["workday_count"] == 11
+    national_flags = {day["date"]: day["is_workday"] for day in national["days"]}
+    assert national_flags["2026-09-20"] is True
+    assert national_flags["2026-09-25"] is False
+    assert national_flags["2026-10-01"] is False and national_flags["2026-10-07"] is False
+    assert national_flags["2026-10-10"] is True
+
+    # 清明节 2026-04-06 已种子化；管理员可覆盖该日说明与设置。
+    qingming = window("2026-04-04", "2026-04-06")
+    assert qingming["workday_count"] == 0
+    assert all(
+        day["is_workday"] is False and "清明节假期" in (day["note"] or "")
+        for day in qingming["days"]
+    )
+
+    spring_2027 = window("2027-01-31", "2027-02-14")
+    assert spring_2027["workday_count"] == 6
+    spring_2027_flags = {day["date"]: day["is_workday"] for day in spring_2027["days"]}
+    assert spring_2027_flags["2027-01-31"] is True
+    assert spring_2027_flags["2027-02-05"] is False
+    assert spring_2027_flags["2027-02-13"] is False
+    assert spring_2027_flags["2027-02-14"] is True
+    sourced_days = [
+        day for day in spring_2027["days"] if day["date"] in ("2027-01-31", "2027-02-14")
+    ]
+    assert all("国办发明电〔2026〕10号" in (day["note"] or "") for day in sourced_days)
+
+
+def test_reseed_calendar_preserves_admin_override(platform: Platform) -> None:
+    """重复执行日历种子只补齐缺失项，不覆盖管理员对已有日期的修改。"""
+
+    from sqlalchemy.orm import Session
+
+    from directory_service import models as directory_models
+    from directory_service.seed import seed_calendar
+
+    engine = sa.create_engine(platform.role_url("directory"))
+    target = date(2027, 1, 1)
+    statement = sa.select(directory_models.CalendarRule).where(
+        directory_models.CalendarRule.date == target
+    )
+    with Session(engine) as session:
+        rule = session.scalar(statement)
+        assert rule is not None
+        original_workday, original_note = rule.is_workday, rule.note
+        rule.is_workday = True
+        rule.note = "管理员覆盖测试"
+        session.commit()
+    try:
+        with Session(engine) as session:
+            results = seed_calendar(session)
+            session.commit()
+            assert len(results) == 73
+            assert all(status.startswith("已存在") for _, status in results)
+            rule = session.scalar(statement)
+            assert rule is not None
+            assert rule.is_workday is True
+            assert rule.note == "管理员覆盖测试"
+    finally:
+        with Session(engine) as session:
+            rule = session.scalar(statement)
+            if rule is not None:
+                rule.is_workday = original_workday
+                rule.note = original_note
+                session.commit()
+        engine.dispose()
 
 
 def test_admin_sets_holiday_and_shift_workday(platform: Platform, student: str, admin: str) -> None:

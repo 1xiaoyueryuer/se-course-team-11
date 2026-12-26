@@ -9,6 +9,7 @@ from consultation_service import service
 from consultation_service.deps import (
     AdminActorDep,
     CurrentUserDep,
+    IdentityDep,
     PageQuery,
     SessionDep,
     StaffDep,
@@ -25,6 +26,7 @@ IdempotencyKey = Annotated[str | None, Depends(idempotency_key_dependency)]
 @router.get("/public/consultations", summary="公开厅列表")
 def list_public(
     session: SessionDep,
+    identity: IdentityDep,
     params: PageQuery,
     keyword: Annotated[str | None, Query(description="按公开正文或最终答复搜索")] = None,
     type: Annotated[str | None, Query(description="咨询类型")] = None,
@@ -34,6 +36,7 @@ def list_public(
 ) -> dict:
     return service.list_public(
         session,
+        identity=identity,
         params=params,
         keyword=keyword,
         type=type,
@@ -44,13 +47,13 @@ def list_public(
 
 
 @router.get("/public/consultations/{consultation_id}", summary="公开厅详情")
-def public_detail(consultation_id: int, session: SessionDep) -> dict:
-    return service.public_detail(session, consultation_id=consultation_id)
+def public_detail(consultation_id: int, session: SessionDep, identity: IdentityDep) -> dict:
+    return service.public_detail(session, identity=identity, consultation_id=consultation_id)
 
 
 @router.get("/faq", summary="常见问题列表")
-def list_faq(session: SessionDep, params: PageQuery) -> dict:
-    return service.list_faq(session, params=params)
+def list_faq(session: SessionDep, identity: IdentityDep, params: PageQuery) -> dict:
+    return service.list_faq(session, identity=identity, params=params)
 
 
 @router.post("/faq/nominations", status_code=201, summary="提出常见问题标记申请")

@@ -31,6 +31,7 @@ class ConsultationCreateRequest(Request):
     image_ids: list[int] = Field(default_factory=list, max_length=3)
     visibility: VISIBILITY
     identity_visible_to_unit: bool = True
+    identity_visible_to_students: bool = False
     phone_included: bool = False
     # 公开范围等易误选项必须二次确认，客户端不能靠隐藏按钮绕过。
     confirm_visibility: Literal[True]
@@ -41,6 +42,7 @@ class ConsultationUpdateRequest(Request):
     image_ids: list[int] | None = Field(default=None, max_length=3)
     visibility: VISIBILITY | None = None
     identity_visible_to_unit: bool | None = None
+    identity_visible_to_students: bool | None = None
     phone_included: bool | None = None
     expected_version: int | None = Field(default=None, ge=1)
     reason: Reason | None = None
@@ -132,6 +134,7 @@ class AdminDirectUpdateRequest(Request):
     content: Content | None = None
     visibility: VISIBILITY | None = None
     identity_visible_to_unit: bool | None = None
+    identity_visible_to_students: bool | None = None
     reason: Reason
     expected_version: int | None = Field(default=None, ge=1)
 

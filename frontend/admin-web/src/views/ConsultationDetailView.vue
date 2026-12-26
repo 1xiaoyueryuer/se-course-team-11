@@ -77,6 +77,12 @@ const detail = ref<AdminConsultationDetail | null>(null)
 const loading = ref(false)
 const errorMessage = ref('')
 const staff = ref<AdminUser[]>([])
+const narrow = ref(false)
+let narrowMedia: MediaQueryList | null = null
+
+function onNarrowChange(event: MediaQueryListEvent): void {
+  narrow.value = event.matches
+}
 
 const imagePreviews = ref<Record<number, string>>({})
 const imagePreviewError = ref('')
@@ -105,7 +111,10 @@ async function loadImagePreviews(images: ConsultationImage[]): Promise<void> {
   }
 }
 
-onUnmounted(clearImagePreviews)
+onUnmounted(() => {
+  clearImagePreviews()
+  narrowMedia?.removeEventListener('change', onNarrowChange)
+})
 
 const activeStaffOptions = computed(() =>
   staff.value.filter((item) => item.is_active && item.unit_id !== null),
@@ -146,7 +155,7 @@ const statusTag = computed(() => {
   if (status === 'supervising') return 'danger'
   if (status === 'closed') return 'success'
   if (status === 'cancelled') return 'info'
-  return ''
+  return 'primary'
 })
 
 function eventLabel(eventType: string): string {
@@ -189,6 +198,9 @@ async function loadDetail(): Promise<void> {
 }
 
 onMounted(async () => {
+  narrowMedia = window.matchMedia('(max-width: 768px)')
+  narrow.value = narrowMedia.matches
+  narrowMedia.addEventListener('change', onNarrowChange)
   await Promise.all([loadDetail(), loadStaff()])
 })
 
@@ -504,7 +516,7 @@ async function submitVoid(): Promise<void> {
           <el-tag :type="statusTag" size="large">{{ STATUS_LABELS[detail.status] ?? detail.status }}</el-tag>
         </div>
 
-        <el-descriptions :column="3" border>
+        <el-descriptions :column="narrow ? 1 : 3" border>
           <el-descriptions-item label="类型">{{ TYPE_LABELS[detail.type] ?? detail.type }}</el-descriptions-item>
           <el-descriptions-item label="主题">{{ detail.topic_name }}</el-descriptions-item>
           <el-descriptions-item label="目标单位">{{ detail.unit_name }}（#{{ detail.unit_id }}）</el-descriptions-item>
@@ -940,5 +952,30 @@ async function submitVoid(): Promise<void> {
 .record-text {
   white-space: pre-wrap;
   line-height: 1.7;
+}
+
+@media (max-width: 768px) {
+  .top-line,
+  .title-line,
+  .section-heading,
+  .action-row {
+    flex-wrap: wrap;
+  }
+
+  .title-line h2 {
+    font-size: 20px;
+    overflow-wrap: anywhere;
+  }
+
+  .original-content,
+  .event-body,
+  .event-public,
+  .record-text {
+    overflow-wrap: anywhere;
+  }
+
+  .record-list {
+    padding-left: 18px;
+  }
 }
 </style>

@@ -157,7 +157,7 @@ onMounted(async () => {
             end-placeholder="结束日期"
           />
           <el-button type="primary" @click="loadCalendar">查询</el-button>
-          <span class="muted">区间内工作日 {{ workdayCount }} 天；默认周一至周五为工作日，例外交由下表登记。</span>
+          <span class="muted">区间内工作日 {{ workdayCount }} 天；默认周一至周五为工作日，已预置 2026—2027 年国家法定节假日及调休安排，管理员设置优先。</span>
         </div>
         <el-table v-loading="loading" :data="days" border stripe height="460">
           <el-table-column prop="date" label="日期" width="140" />

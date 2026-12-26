@@ -103,12 +103,13 @@ export interface ContactRecord {
 }
 
 export type PrivacyRequestType = 'redact' | 'visibility_change'
-export type PrivacyRequestStatus = 'pending' | 'approved' | 'rejected'
+export type PrivacyRequestStatus = 'pending' | 'approved' | 'rejected' | 'withdrawn'
 
 export interface PrivacyRequest {
   id: number
   consultation_id: number
   requester_id: number
+  requester_name: string | null
   requester_role: Role | string
   request_type: PrivacyRequestType
   reason: string
@@ -173,6 +174,15 @@ export interface Topic {
   code: string
   name: string
   description: string | null
+  is_active: boolean
+}
+
+export interface TopicUnit {
+  id: number
+  topic_id: number
+  topic_name: string
+  unit_id: number
+  unit_name: string
   is_active: boolean
 }
 

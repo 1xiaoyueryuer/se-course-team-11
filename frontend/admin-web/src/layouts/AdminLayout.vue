@@ -17,6 +17,17 @@ const activeMenu = computed(() =>
   route.name === 'consultation-detail' ? 'consultations' : String(route.name ?? ''),
 )
 
+const NAV_ITEMS = [
+  { index: 'consultations', label: '咨询处置' },
+  { index: 'faq-approvals', label: '常见问题审批' },
+  { index: 'accounts', label: '账号管理' },
+  { index: 'directory', label: '单位与主题' },
+  { index: 'calendar', label: '工作日历与时限' },
+  { index: 'analytics', label: '统计报表' },
+  { index: 'audits', label: '变更审计' },
+  { index: 'sensitive-findings', label: '敏感信息提示' },
+] as const
+
 onMounted(() => {
   void messageStore.refreshUnread()
   timer = window.setInterval(() => void messageStore.refreshUnread(), 30000)
@@ -35,21 +46,27 @@ async function handleLogout(): Promise<void> {
 </script>
 
 <template>
+  <a class="skip-link" href="#main-content">跳到主要内容</a>
   <el-container class="layout">
-    <el-header class="header">
+    <el-header class="header" aria-label="页面顶部">
       <div class="brand">校园事务咨询平台 · 学校管理员端</div>
-      <el-menu :default-active="activeMenu" mode="horizontal" router class="menu">
-        <el-menu-item index="consultations" :route="{ name: 'consultations' }">咨询处置</el-menu-item>
-        <el-menu-item index="faq-approvals" :route="{ name: 'faq-approvals' }">常见问题审批</el-menu-item>
-        <el-menu-item index="accounts" :route="{ name: 'accounts' }">账号管理</el-menu-item>
-        <el-menu-item index="directory" :route="{ name: 'directory' }">单位与主题</el-menu-item>
-        <el-menu-item index="calendar" :route="{ name: 'calendar' }">工作日历与时限</el-menu-item>
-        <el-menu-item index="analytics" :route="{ name: 'analytics' }">统计报表</el-menu-item>
-        <el-menu-item index="audits" :route="{ name: 'audits' }">变更审计</el-menu-item>
-        <el-menu-item index="sensitive-findings" :route="{ name: 'sensitive-findings' }">
-          敏感信息提示
-        </el-menu-item>
-        <el-menu-item index="messages" :route="{ name: 'messages' }">
+      <nav class="menu" aria-label="主导航">
+        <router-link
+          v-for="item in NAV_ITEMS"
+          :key="item.index"
+          class="menu-link"
+          :class="{ active: activeMenu === item.index }"
+          :aria-current="activeMenu === item.index ? 'page' : undefined"
+          :to="{ name: item.index }"
+        >
+          {{ item.label }}
+        </router-link>
+        <router-link
+          class="menu-link"
+          :class="{ active: activeMenu === 'messages' }"
+          :aria-current="activeMenu === 'messages' ? 'page' : undefined"
+          :to="{ name: 'messages' }"
+        >
           <span class="message-entry">
             消息中心
             <el-badge
@@ -58,25 +75,44 @@ async function handleLogout(): Promise<void> {
               :max="99"
             />
           </span>
-        </el-menu-item>
-      </el-menu>
+        </router-link>
+      </nav>
       <div class="account">
         <span class="muted">{{ displayName }}</span>
         <el-button link type="primary" @click="handleLogout">退出</el-button>
       </div>
     </el-header>
-    <el-main>
+    <el-main id="main-content" tabindex="-1">
       <router-view />
     </el-main>
   </el-container>
 </template>
 
 <style scoped>
+.skip-link {
+  position: fixed;
+  top: -64px;
+  left: 12px;
+  z-index: 3000;
+  padding: 8px 12px;
+  border-radius: 4px;
+  background: #1d4ed8;
+  color: #fff;
+  text-decoration: none;
+}
+
+.skip-link:focus {
+  top: 8px;
+}
+
 .layout {
   min-height: 100vh;
 }
 
 .header {
+  position: sticky;
+  top: 0;
+  z-index: 1000;
   display: flex;
   align-items: center;
   gap: 24px;
@@ -90,9 +126,38 @@ async function handleLogout(): Promise<void> {
 }
 
 .menu {
+  display: flex;
   flex: 1;
   min-width: 0;
-  border-bottom: none;
+  align-items: center;
+  gap: 18px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.menu::-webkit-scrollbar {
+  display: none;
+}
+
+.menu-link {
+  display: inline-flex;
+  align-items: center;
+  height: 60px;
+  border-bottom: 2px solid transparent;
+  color: #303133;
+  text-decoration: none;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.menu-link:hover {
+  color: #1d4ed8;
+}
+
+.menu-link.active {
+  border-bottom-color: #1d4ed8;
+  color: #1d4ed8;
+  font-weight: 600;
 }
 
 .message-entry {
@@ -108,19 +173,31 @@ async function handleLogout(): Promise<void> {
   white-space: nowrap;
 }
 
-@media (max-width: 800px) {
+@media (max-width: 900px) {
   .header {
     height: auto;
     flex-wrap: wrap;
     justify-content: space-between;
-    gap: 0;
-    padding: 12px 14px 0;
+    gap: 4px 10px;
+    padding: 10px 12px 0;
   }
-  .brand { font-size: 14px; }
+
+  .brand {
+    font-size: 14px;
+  }
+
+  .account {
+    gap: 8px;
+  }
+
   .menu {
     order: 3;
     flex-basis: 100%;
-    --el-menu-horizontal-height: 46px;
+    gap: 16px;
+  }
+
+  .menu-link {
+    height: 44px;
   }
 }
 </style>

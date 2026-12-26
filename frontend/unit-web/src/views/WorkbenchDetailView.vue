@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
 import { newIdempotencyKey, toApiError } from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
@@ -10,7 +10,11 @@ import {
   fetchUnitConsultation, finalReply, nominateFaq, publishProgress, readPhone, supplementRequest,
   transferConsultation, withdrawReply,
 } from '@/api/consultation'
-import { createPrivacyRequest, listPrivacyRequests } from '@/api/privacy'
+import {
+  createPrivacyRequest,
+  listPrivacyRequests,
+  withdrawPrivacyRequest,
+} from '@/api/privacy'
 import type { PrivacyRequest, PrivacyRequestType, UnitConsultationDetail } from '@/types/api'
 
 const route = useRoute()
@@ -64,6 +68,12 @@ const privacySaving = ref(false)
 
 const phoneNum = ref<string | null>(null)
 const phoneLoading = ref(false)
+const narrow = ref(false)
+let narrowMedia: MediaQueryList | null = null
+
+function onNarrowChange(event: MediaQueryListEvent): void {
+  narrow.value = event.matches
+}
 
 const canClaim = computed(() => detail.value?.status === 'pending' && !detail.value?.claimed)
 const canAct = computed(() => detail.value?.status === 'processing' || detail.value?.status === 'supervising')
@@ -85,6 +95,7 @@ const PRIVACY_STATUS_LABELS: Record<string, string> = {
   pending: '待审批',
   approved: '已通过',
   rejected: '已驳回',
+  withdrawn: '已撤回',
 }
 
 const STATUS_LABELS: Record<string, string> = {
@@ -94,7 +105,16 @@ const METHODS: Record<string, string> = {
   phone: '电话', sms: '短信', email: '邮件', onsite: '现场', other: '其他',
 }
 
-onMounted(async () => { await loadDetail() })
+onMounted(async () => {
+  narrowMedia = window.matchMedia('(max-width: 640px)')
+  narrow.value = narrowMedia.matches
+  narrowMedia.addEventListener('change', onNarrowChange)
+  await loadDetail()
+})
+
+onUnmounted(() => {
+  narrowMedia?.removeEventListener('change', onNarrowChange)
+})
 
 async function loadDetail(): Promise<void> {
   loading.value = true; actionError.value = ''
@@ -107,8 +127,12 @@ async function loadDetail(): Promise<void> {
 
 async function loadPrivacyRequests(): Promise<void> {
   try {
-    const page = await listPrivacyRequests({ page: 1, page_size: 100 })
-    privacyRequests.value = page.items.filter((item) => item.consultation_id === id)
+    const page = await listPrivacyRequests({
+      consultation_id: id,
+      page: 1,
+      page_size: 100,
+    })
+    privacyRequests.value = page.items
   } catch (error) { ElMessage.error(toApiError(error).message) }
 }
 
@@ -150,6 +174,27 @@ async function handlePrivacyRequest(): Promise<void> {
   } finally { privacySaving.value = false }
 }
 
+async function handleWithdrawPrivacy(row: PrivacyRequest): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      `确定撤回隐私处理申请 #${row.id} 吗？撤回后可重新提交申请。`,
+      '撤回隐私申请',
+      { type: 'warning', confirmButtonText: '撤回申请', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  try {
+    await withdrawPrivacyRequest(row.id, newIdempotencyKey())
+    ElMessage.success('隐私处理申请已撤回')
+    await loadPrivacyRequests()
+  } catch (error) {
+    const apiError = toApiError(error)
+    ElMessage.error(apiError.message)
+    if (apiError.status === 409) await loadPrivacyRequests()
+  }
+}
+
 async function handleClaim(): Promise<void> {
   if (!detail.value || claimSaving.value) return
   claimSaving.value = true
@@ -160,7 +205,7 @@ async function handleClaim(): Promise<void> {
       { expected_version: detail.value.row_version },
       newIdempotencyKey(),
     )
-    await loadDetail()
+    await refreshDetail()
     ElMessage.success('已认领')
   } catch (error) {
     actionError.value = toApiError(error).message
@@ -169,21 +214,45 @@ async function handleClaim(): Promise<void> {
   }
 }
 
+// 办理动作接口只返回变更摘要；每次成功后重取完整详情，避免局部响应覆盖详情数据。
+async function refreshDetail(): Promise<void> {
+  if (!detail.value) return
+  detail.value = await fetchUnitConsultation(detail.value.id)
+}
+
 async function handleProgress(): Promise<void> {
   if (!detail.value) return
+  if (progressBody.value.trim().length < 2) {
+    ElMessage.warning('进展内容至少 2 个字')
+    return
+  }
   progressSaving.value = true
   try {
-    detail.value = await publishProgress(detail.value.id, { body: progressBody.value, public_body: progressPublicBody.value || undefined }, newIdempotencyKey())
-    progressVisible.value = false; progressBody.value = ''; progressPublicBody.value = ''; ElMessage.success('已发布进展')
+    await publishProgress(detail.value.id, {
+      content: progressBody.value.trim(),
+      public_body: progressPublicBody.value.trim() || undefined,
+    }, newIdempotencyKey())
+    progressVisible.value = false; progressBody.value = ''; progressPublicBody.value = ''
+    ElMessage.success('已发布进展')
+    await refreshDetail()
   } catch (error) { ElMessage.error(toApiError(error).message) } finally { progressSaving.value = false }
 }
 
 async function handleReply(): Promise<void> {
   if (!detail.value) return
+  if (replyBody.value.trim().length < 2) {
+    ElMessage.warning('答复正文至少 2 个字')
+    return
+  }
   replySaving.value = true
   try {
-    detail.value = await finalReply(detail.value.id, { body: replyBody.value, public_body: replyPublicBody.value || undefined }, newIdempotencyKey())
-    replyVisible.value = false; replyBody.value = ''; replyPublicBody.value = ''; ElMessage.success('已答复并办结')
+    await finalReply(detail.value.id, {
+      content: replyBody.value.trim(),
+      public_body: replyPublicBody.value.trim() || undefined,
+    }, newIdempotencyKey())
+    replyVisible.value = false; replyBody.value = ''; replyPublicBody.value = ''
+    ElMessage.success('已答复并办结')
+    await refreshDetail()
   } catch (error) { ElMessage.error(toApiError(error).message) } finally { replySaving.value = false }
 }
 
@@ -214,8 +283,10 @@ async function handleTransfer(): Promise<void> {
   if (!detail.value || !transferTargetId.value) return
   transferSaving.value = true
   try {
-    detail.value = await transferConsultation(detail.value.id, { target_user_id: transferTargetId.value, reason: transferReason.value }, newIdempotencyKey())
-    transferVisible.value = false; transferReason.value = ''; ElMessage.success('已转办')
+    await transferConsultation(detail.value.id, { target_user_id: transferTargetId.value, reason: transferReason.value }, newIdempotencyKey())
+    transferVisible.value = false; transferReason.value = ''
+    ElMessage.success('已转办')
+    await refreshDetail()
   } catch (error) { ElMessage.error(toApiError(error).message) } finally { transferSaving.value = false }
 }
 
@@ -223,30 +294,59 @@ async function handleSupplement(): Promise<void> {
   if (!detail.value) return
   supplementSaving.value = true
   try {
-    detail.value = await supplementRequest(detail.value.id, { reason: supplementReason.value }, newIdempotencyKey())
-    supplementVisible.value = false; supplementReason.value = ''; ElMessage.success('已退回补充')
+    await supplementRequest(detail.value.id, { reason: supplementReason.value }, newIdempotencyKey())
+    supplementVisible.value = false; supplementReason.value = ''
+    ElMessage.success('已退回补充')
+    await refreshDetail()
   } catch (error) { ElMessage.error(toApiError(error).message) } finally { supplementSaving.value = false }
 }
 
 async function handleWithdraw(): Promise<void> {
   if (!detail.value) return
-  try { detail.value = await withdrawReply(detail.value.id, newIdempotencyKey()); ElMessage.success('已撤销答复') }
-  catch (error) { ElMessage.error(toApiError(error).message) }
+  let reason = ''
+  try {
+    const result = await ElMessageBox.prompt(
+      '撤销最终答复需要填写原因，咨询将回到办理中并重新计时。',
+      '撤销答复',
+      {
+        confirmButtonText: '确认撤销',
+        cancelButtonText: '取消',
+        inputPlaceholder: '至少 4 个字',
+        inputValidator: (value) => {
+          const length = (value ?? '').trim().length
+          return length >= 4 && length <= 200 ? true : '原因长度需为 4—200 个字'
+        },
+      },
+    )
+    reason = result.value.trim()
+  } catch {
+    return
+  }
+  try {
+    await withdrawReply(detail.value.id, reason, newIdempotencyKey())
+    ElMessage.success('已撤销答复')
+    await refreshDetail()
+  } catch (error) { ElMessage.error(toApiError(error).message) }
 }
 
 async function handleContact(): Promise<void> {
   if (!detail.value) return
   contactSaving.value = true
   try {
-    detail.value = await addContactRecord(detail.value.id, { method: contactMethod.value, result: contactResult.value, is_public: contactPublic.value }, newIdempotencyKey())
-    contactVisible.value = false; contactResult.value = ''; ElMessage.success('已记录')
+    await addContactRecord(detail.value.id, { method: contactMethod.value, result: contactResult.value, is_public: contactPublic.value }, newIdempotencyKey())
+    contactVisible.value = false; contactResult.value = ''
+    ElMessage.success('已记录')
+    await refreshDetail()
   } catch (error) { ElMessage.error(toApiError(error).message) } finally { contactSaving.value = false }
 }
 
 async function handleClose(): Promise<void> {
   if (!detail.value) return
-  try { detail.value = await closeConsultation(detail.value.id, newIdempotencyKey()); ElMessage.success('已关闭') }
-  catch (error) { ElMessage.error(toApiError(error).message) }
+  try {
+    await closeConsultation(detail.value.id, newIdempotencyKey())
+    ElMessage.success('已关闭')
+    await refreshDetail()
+  } catch (error) { ElMessage.error(toApiError(error).message) }
 }
 
 async function handleReadPhone(): Promise<void> {
@@ -258,8 +358,13 @@ async function handleReadPhone(): Promise<void> {
 
 async function handleNominate(): Promise<void> {
   if (!detail.value) return
+  const reason = faqReason.value.trim()
+  if (reason.length < 4) {
+    ElMessage.warning('申请原因至少 4 个字')
+    return
+  }
   faqSaving.value = true
-  try { await nominateFaq(detail.value.id, faqReason.value, newIdempotencyKey()); faqVisible.value = false; ElMessage.success('已申请標记为常见问题') }
+  try { await nominateFaq(detail.value.id, reason, newIdempotencyKey()); faqVisible.value = false; faqReason.value = ''; ElMessage.success('已申请标记为常见问题') }
   catch (error) { ElMessage.error(toApiError(error).message) } finally { faqSaving.value = false }
 }
 </script>
@@ -267,14 +372,14 @@ async function handleNominate(): Promise<void> {
 <template>
   <div class="page-card" style="max-width: 860px; margin: 0 auto" v-loading="loading">
     <template v-if="detail">
-      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px">
+      <div class="detail-heading">
         <h2>咨询 #{{ detail.id }}｜{{ detail.topic_name }}</h2>
-        <el-tag :type="detail.status === 'supervising' ? 'danger' : ''">{{ STATUS_LABELS[detail.status] ?? detail.status }}</el-tag>
+        <el-tag :type="detail.status === 'supervising' ? 'danger' : 'primary'">{{ STATUS_LABELS[detail.status] ?? detail.status }}</el-tag>
       </div>
 
       <el-alert v-if="actionError" :title="actionError" type="error" :closable="false" style="margin-bottom: 12px" />
 
-      <el-descriptions :column="2" border style="margin-bottom: 16px">
+      <el-descriptions :column="narrow ? 1 : 2" border style="margin-bottom: 16px">
         <el-descriptions-item label="类型">{{ { consultation: '事务咨询', suggestion: '意见建议', complaint: '投诉举报', repair: '报修建议' }[detail.type] ?? detail.type }}</el-descriptions-item>
         <el-descriptions-item label="学生">
           <template v-if="detail.student">{{ detail.student.display_name ?? '匿名' }}｜{{ detail.student.student_no ?? '-' }}</template>
@@ -299,7 +404,7 @@ async function handleNominate(): Promise<void> {
         </div>
       </el-card>
 
-      <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px">
+      <div class="action-bar">
         <el-button v-if="canClaim" type="primary" :loading="claimSaving" @click="handleClaim">认领</el-button>
         <template v-if="canAct">
           <el-button @click="progressVisible = true">发布进展</el-button>
@@ -314,7 +419,7 @@ async function handleNominate(): Promise<void> {
           <el-button @click="handleWithdraw">撤销答复</el-button>
         </template>
         <el-button v-if="canRectify" type="warning" @click="rectificationVisible = true">提交主动整改</el-button>
-        <el-button v-if="detail.status === 'closed' && detail.visibility === 'public'" @click="faqVisible = true">標记常见问题</el-button>
+        <el-button v-if="detail.status === 'closed' && detail.visibility === 'public'" @click="faqVisible = true">标记常见问题</el-button>
         <el-button
           v-if="canRequestPrivacy"
           type="warning"
@@ -333,8 +438,8 @@ async function handleNominate(): Promise<void> {
           <el-form-item label="进展内容（2-500 字）">
             <el-input v-model="progressBody" type="textarea" :rows="4" maxlength="500" show-word-limit />
           </el-form-item>
-          <el-form-item label="公开版本（选填，将展示在公开厅）">
-            <el-input v-model="progressPublicBody" type="textarea" :rows="3" maxlength="500" show-word-limit />
+          <el-form-item label="公开版本（选填，留空则与内部内容相同）">
+            <el-input v-model="progressPublicBody" type="textarea" :rows="3" maxlength="500" show-word-limit placeholder="将展示在公开厅；留空则公开与内部内容相同" />
           </el-form-item>
           <el-button type="primary" :loading="progressSaving" @click="handleProgress">发布</el-button>
           <el-button @click="progressVisible = false">取消</el-button>
@@ -347,8 +452,8 @@ async function handleNominate(): Promise<void> {
           <el-form-item label="答复正文（2-2000 字）">
             <el-input v-model="replyBody" type="textarea" :rows="6" maxlength="2000" show-word-limit />
           </el-form-item>
-          <el-form-item label="公开版本（选填）">
-            <el-input v-model="replyPublicBody" type="textarea" :rows="3" maxlength="2000" show-word-limit />
+          <el-form-item label="公开版本（选填，留空则与内部内容相同）">
+            <el-input v-model="replyPublicBody" type="textarea" :rows="3" maxlength="2000" show-word-limit placeholder="将展示在公开厅；留空则公开与内部内容相同" />
           </el-form-item>
           <el-button type="success" :loading="replySaving" @click="handleReply">提交答复并办结</el-button>
           <el-button @click="replyVisible = false">取消</el-button>
@@ -416,7 +521,7 @@ async function handleNominate(): Promise<void> {
       </el-card>
 
       <el-card v-if="faqVisible" shadow="never" style="margin-bottom: 16px">
-        <template #header>標记常见问题</template>
+        <template #header>标记常见问题</template>
         <el-input v-model="faqReason" type="textarea" :rows="3" maxlength="200" show-word-limit placeholder="申请原因" />
         <el-button type="primary" :loading="faqSaving" style="margin-top: 8px" @click="handleNominate">提交申请</el-button>
         <el-button @click="faqVisible = false">取消</el-button>
@@ -458,6 +563,19 @@ async function handleNominate(): Promise<void> {
           <el-table-column label="审批意见" min-width="180">
             <template #default="{ row }: { row: PrivacyRequest }">
               <span v-if="row.decision_reason">{{ row.decision_reason }}</span>
+              <span v-else class="muted">—</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="110">
+            <template #default="{ row }: { row: PrivacyRequest }">
+              <el-button
+                v-if="row.status === 'pending'"
+                link
+                type="warning"
+                @click="handleWithdrawPrivacy(row)"
+              >
+                撤回申请
+              </el-button>
               <span v-else class="muted">—</span>
             </template>
           </el-table-column>
@@ -537,8 +655,39 @@ async function handleNominate(): Promise<void> {
 </template>
 
 <style scoped>
+.detail-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.detail-heading h2 {
+  margin: 0;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.action-bar {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+
 .privacy-tip {
   margin: 0 0 8px;
   line-height: 1.6;
+}
+
+@media (max-width: 640px) {
+  .detail-heading h2 {
+    font-size: 19px;
+  }
+
+  .action-bar .el-button {
+    margin-left: 0;
+  }
 }
 </style>

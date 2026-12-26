@@ -16,7 +16,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.orm import sessionmaker
 
-from conftest import Platform
+from conftest import Platform, ensure_topic_unit
 from notification_service.worker import run_cycle
 from se_course_common.errors import AppError, ErrorCode
 
@@ -86,7 +86,11 @@ def context(platform: Platform, admin: str) -> dict[str, int]:
     assert units.status_code == 200 and topics.status_code == 200
     active_units = [row for row in units.json()["items"] if row["is_active"]]
     assert active_units and topics.json()["items"]
-    return {"unit_id": int(active_units[0]["id"]), "topic_id": int(topics.json()["items"][0]["id"])}
+    context = {"unit_id": int(active_units[0]["id"]), "topic_id": int(topics.json()["items"][0]["id"])}
+    ensure_topic_unit(
+        platform, admin, topic_id=context["topic_id"], unit_id=context["unit_id"]
+    )
+    return context
 
 
 def _create_account(
@@ -692,6 +696,137 @@ def test_outbox_worker_consumes_once_and_acks_pending_event(
         f"{platform.url('consultation')}/internal/outbox/events", timeout=15
     )
     assert unauthorized.status_code == 401
+
+
+def test_privacy_decision_sends_in_app_messages_to_requester_once(
+    platform: Platform,
+    admin: str,
+    context: dict[str, int],
+) -> None:
+    student = new_student(platform, admin)
+    staff = new_staff(platform, admin, context["unit_id"])
+    phone = "13912345678"
+    created = post(
+        platform,
+        student["token"],
+        "/api/v1/consultations",
+        {
+            "type": "consultation",
+            "topic_id": context["topic_id"],
+            "unit_id": context["unit_id"],
+            "content": "宿舍热水供应异常，希望后勤尽快检修并反馈处理结果。",
+            "visibility": "public",
+            "identity_visible_to_unit": True,
+            "phone_included": False,
+            "image_ids": [],
+            "confirm_visibility": True,
+        },
+    )
+    assert created.status_code == 201, created.text
+    consultation_id = int(created.json()["consultation_id"])
+    assert post(
+        platform, staff["token"], f"/api/v1/consultations/{consultation_id}/claim"
+    ).status_code == 200
+    assert (
+        post(
+            platform,
+            staff["token"],
+            f"/api/v1/consultations/{consultation_id}/progress",
+            {"content": f"已联系维修班组，电话 {phone}。"},
+        ).status_code
+        == 200
+    )
+    assert (
+        post(
+            platform,
+            staff["token"],
+            f"/api/v1/consultations/{consultation_id}/final-reply",
+            {"content": "热水管道已检修完成，供应恢复正常。"},
+        ).status_code
+        == 200
+    )
+
+    request = post(
+        platform,
+        student["token"],
+        "/api/v1/privacy-requests",
+        {
+            "consultation_id": consultation_id,
+            "request_type": "redact",
+            "reason": "阶段进展包含联系电话，申请打码处理",
+        },
+    )
+    assert request.status_code == 201, request.text
+    request_id = request.json()["id"]
+    approved = httpx.patch(
+        f"{platform.gateway_url}/api/v1/privacy-requests/{request_id}",
+        headers=auth(admin),
+        json={
+            "status": "approved",
+            "decision_reason": "同意打码并同步处理公开进展",
+            "redacted_content": "宿舍热水供应异常，希望尽快检修并反馈处理结果。",
+        },
+        timeout=20,
+    )
+    assert approved.status_code == 200, approved.text
+
+    run_worker(platform, FUTURE)
+    messages = [
+        message
+        for message in all_messages(platform, student["token"], type="privacy_decided")
+        if message["consultation_id"] == consultation_id
+    ]
+    assert len(messages) == 1
+    approved_message = messages[0]
+    assert approved_message["title"] == "隐私申请已通过"
+    assert "已通过" in approved_message["body"]
+    assert f"#{consultation_id}" in approved_message["body"]
+    assert phone not in approved_message["body"]
+    assert "宿舍热水" not in approved_message["body"]
+
+    # 驳回同样通知申请人；重复执行 worker 不重复产生消息。
+    second_request = post(
+        platform,
+        student["token"],
+        "/api/v1/privacy-requests",
+        {
+            "consultation_id": consultation_id,
+            "request_type": "visibility_change",
+            "reason": "再次申请转受限，用于验证驳回消息",
+        },
+    )
+    assert second_request.status_code == 201, second_request.text
+    rejected = httpx.patch(
+        f"{platform.gateway_url}/api/v1/privacy-requests/{second_request.json()['id']}",
+        headers=auth(admin),
+        json={"status": "rejected", "decision_reason": "公开内容已打码，无需转受限"},
+        timeout=20,
+    )
+    assert rejected.status_code == 200, rejected.text
+    later = FUTURE + timedelta(minutes=1)
+    run_worker(platform, later)
+    messages = [
+        message
+        for message in all_messages(platform, student["token"], type="privacy_decided")
+        if message["consultation_id"] == consultation_id
+    ]
+    assert len(messages) == 2
+    assert {message["title"] for message in messages} == {"隐私申请已通过", "隐私申请已驳回"}
+    assert all(message["type"] == "privacy_decided" for message in messages)
+    assert all(message["is_read"] is False for message in messages)
+    run_worker(platform, later + timedelta(minutes=1))
+    assert (
+        len(
+            [
+                message
+                for message in all_messages(
+                    platform, student["token"], type="privacy_decided"
+                )
+                if message["consultation_id"] == consultation_id
+            ]
+        )
+        == 2
+    )
 
 
 def test_worker_records_failed_scan_instead_of_pretending_no_due(platform: Platform) -> None:

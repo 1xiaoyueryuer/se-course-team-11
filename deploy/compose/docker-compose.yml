@@ -1,10 +1,9 @@
-# 本地演示编排：PostgreSQL 16（单库六 schema）＋六个业务服务＋网关＋账号种子。
+# 本地演示编排：PostgreSQL 16（单库六 schema）＋六个业务服务＋网关＋账号种子＋四端前端容器。
 # 用法（仓库根目录）：
-#   docker compose -f deploy/compose/docker-compose.yml up -d db db-init
-#   docker compose -f deploy/compose/docker-compose.yml up -d
-# 环境变量样例见 deploy/compose/.env.example。浏览器只访问网关 8080；
-# 业务服务端口只绑定 127.0.0.1 供本地调试与集成测试。
-# 端口 5432／8080 已被其他项目占用时，用本地覆盖文件改绑主机端口（不要改本文件）。
+#   docker compose -f deploy/compose/docker-compose.yml up -d --build
+# 环境变量样例见 deploy/compose/.env.example。浏览器访问四端前端 5173—5176，
+# 各前端容器内的 Nginx 将 /api 代理到网关 8080；业务服务与网关端口只绑定本机供调试。
+# 端口被其他项目占用时，可用环境变量改绑主机端口（不要改本文件）。
 name: se-course-team-11
 
 x-service-env: &service-env
@@ -12,6 +11,7 @@ x-service-env: &service-env
   JWT_TTL_MINUTES: ${JWT_TTL_MINUTES:-30}
   INTERNAL_TOKEN: ${INTERNAL_TOKEN:-dev-compose-internal-token}
   CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174,http://localhost:5175,http://127.0.0.1:5175,http://localhost:5176,http://127.0.0.1:5176}
+  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
   LOG_LEVEL: ${LOG_LEVEL:-INFO}
 
 x-service-defaults: &service-defaults
@@ -27,6 +27,22 @@ x-service-defaults: &service-defaults
 
 x-db-password: &db-password ${SE_SERVICE_PASSWORD:-se_course_dev_password}
 x-identity-dsn: &identity-dsn postgresql+psycopg://se_identity:${SE_SERVICE_PASSWORD:-se_course_dev_password}@db:5432/se_course
+
+x-frontend-defaults: &frontend-defaults
+  build:
+    context: ../..
+    dockerfile: deploy/docker/Dockerfile.frontends
+    args:
+      PUBLIC_HOST: ${PUBLIC_HOST:-localhost}
+      AUTH_WEB_PORT: ${AUTH_WEB_PORT:-5176}
+      STUDENT_WEB_PORT: ${STUDENT_WEB_PORT:-5173}
+      UNIT_WEB_PORT: ${UNIT_WEB_PORT:-5174}
+      ADMIN_WEB_PORT: ${ADMIN_WEB_PORT:-5175}
+  image: se-course-team-11-frontends:${FRONTEND_IMAGE_TAG:-latest}
+  restart: unless-stopped
+  depends_on:
+    gateway:
+      condition: service_healthy
 
 services:
   db:
@@ -71,6 +87,10 @@ services:
     environment:
       <<: *service-env
       IDENTITY_DATABASE_URL: *identity-dsn
+      IDENTITY_REFRESH_TTL_DAYS: ${IDENTITY_REFRESH_TTL_DAYS:-7}
+      IDENTITY_LOGIN_MAX_FAILURES: ${IDENTITY_LOGIN_MAX_FAILURES:-5}
+      IDENTITY_LOGIN_FAILURE_WINDOW_SECONDS: ${IDENTITY_LOGIN_FAILURE_WINDOW_SECONDS:-900}
+      IDENTITY_LOGIN_LOCK_SECONDS: ${IDENTITY_LOGIN_LOCK_SECONDS:-900}
     ports:
       - "127.0.0.1:8001:8001"
     healthcheck:
@@ -212,6 +232,7 @@ services:
     command: >
       uvicorn gateway.main:app --host 0.0.0.0 --port 8080
     environment:
+      JWT_SECRET: ${JWT_SECRET:-dev-compose-jwt-secret-at-least-32-characters}
       IDENTITY_BASE_URL: http://identity:8001
       DIRECTORY_BASE_URL: http://directory:8002
       CONSULTATION_BASE_URL: http://consultation:8003
@@ -221,6 +242,16 @@ services:
       UPSTREAM_TIMEOUT_SECONDS: ${UPSTREAM_TIMEOUT_SECONDS:-90}
       HEALTH_TIMEOUT_SECONDS: ${HEALTH_TIMEOUT_SECONDS:-3}
       MAX_REQUEST_MB: ${MAX_REQUEST_MB:-20}
+      GATEWAY_RATE_LIMIT_PER_MINUTE: ${GATEWAY_RATE_LIMIT_PER_MINUTE:-300}
+      GATEWAY_LOGIN_RATE_LIMIT_PER_MINUTE: ${GATEWAY_LOGIN_RATE_LIMIT_PER_MINUTE:-10}
+      GATEWAY_RATE_LIMIT_WINDOW_SECONDS: ${GATEWAY_RATE_LIMIT_WINDOW_SECONDS:-60}
+      UPSTREAM_FAILURE_THRESHOLD: ${UPSTREAM_FAILURE_THRESHOLD:-3}
+      UPSTREAM_RECOVERY_SECONDS: ${UPSTREAM_RECOVERY_SECONDS:-30}
+      MONITOR_INTERVAL_SECONDS: ${MONITOR_INTERVAL_SECONDS:-30}
+      ALERT_CONSECUTIVE_FAILURES: ${ALERT_CONSECUTIVE_FAILURES:-2}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      ALERT_TIMEOUT_SECONDS: ${ALERT_TIMEOUT_SECONDS:-5}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174,http://localhost:5175,http://127.0.0.1:5175,http://localhost:5176,http://127.0.0.1:5176}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     ports:
@@ -245,6 +276,126 @@ services:
       retries: 10
       start_period: 30s
 
+  auth-web:
+    <<: *frontend-defaults
+    environment:
+      APP_NAME: auth-web
+    ports:
+      - "${AUTH_WEB_PORT:-5176}:80"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  student-web:
+    <<: *frontend-defaults
+    environment:
+      APP_NAME: student-web
+    ports:
+      - "${STUDENT_WEB_PORT:-5173}:80"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  unit-web:
+    <<: *frontend-defaults
+    environment:
+      APP_NAME: unit-web
+    ports:
+      - "${UNIT_WEB_PORT:-5174}:80"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  admin-web:
+    <<: *frontend-defaults
+    environment:
+      APP_NAME: admin-web
+    ports:
+      - "${ADMIN_WEB_PORT:-5175}:80"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  # 可观测性后端：按需启用：docker compose ... --profile observability up -d
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    profiles: ["observability"]
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+    volumes:
+      - ../observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../observability/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    profiles: ["observability"]
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    volumes:
+      - ../observability/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    ports:
+      - "127.0.0.1:9093:9093"
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.61.0
+    profiles: ["observability"]
+    restart: unless-stopped
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "127.0.0.1:16686:16686"
+      - "127.0.0.1:4318:4318"
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    profiles: ["observability"]
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ../observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - prometheus
+
+  node-exporter:
+    image: prom/node-exporter:v1.8.2
+    profiles: ["observability"]
+    restart: unless-stopped
+    command: ["--path.rootfs=/host"]
+    pid: host
+    volumes:
+      - /:/host:ro
+    ports:
+      - "127.0.0.1:9100:9100"
+
 volumes:
   pgdata:
   uploads:
+  prometheus_data:
+  grafana_data:

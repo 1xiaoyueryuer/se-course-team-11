@@ -48,6 +48,7 @@ class Unit(Base, TimestampMixin):
         CheckConstraint(
             "source IN ('admin', 'simulation_snapshot')", name="ck_units_source"
         ),
+        CheckConstraint("row_version >= 1", name="ck_units_row_version"),
         UniqueConstraint("code", name="uq_units_code"),
         UniqueConstraint("name", name="uq_units_name"),
     )
@@ -61,6 +62,10 @@ class Unit(Base, TimestampMixin):
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
     # 数据来源标记：课程模拟快照与管理员录入必须能区分，避免被当作实时真实清单。
     source: Mapped[str] = mapped_column(String(32), nullable=False, server_default="admin")
+    # 行级乐观锁版本：编辑提交时带打开页面时的版本，不一致则拒绝覆盖。
+    row_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="1", default=1
+    )
 
 
 class Topic(Base, TimestampMixin):
@@ -68,6 +73,7 @@ class Topic(Base, TimestampMixin):
 
     __tablename__ = "topics"
     __table_args__ = (
+        CheckConstraint("row_version >= 1", name="ck_topics_row_version"),
         UniqueConstraint("code", name="uq_topics_code"),
         UniqueConstraint("name", name="uq_topics_name"),
     )
@@ -78,6 +84,9 @@ class Topic(Base, TimestampMixin):
     description: Mapped[str | None] = mapped_column(Text)
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
+    row_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default="1", default=1
+    )
 
 
 class TopicUnit(Base, TimestampMixin):

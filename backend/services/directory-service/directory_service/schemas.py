@@ -37,6 +37,7 @@ class UnitOut(BaseModel):
     sort_order: int
     is_active: bool
     source: Literal["admin", "simulation_snapshot"] = "admin"
+    row_version: int
 
 
 class UnitCreateRequest(BaseModel):
@@ -53,6 +54,9 @@ class UnitUpdateRequest(BaseModel):
     kind: Kind | None = None
     description: Description | None = None
     sort_order: SortOrder | None = None
+    expected_version: int = Field(
+        ge=1, description="打开编辑时的 row_version；不一致时返回 409，避免覆盖他人修改"
+    )
     reason: Reason
 
 
@@ -65,6 +69,7 @@ class TopicOut(BaseModel):
     description: str | None = None
     sort_order: int
     is_active: bool
+    row_version: int
 
 
 class TopicCreateRequest(BaseModel):
@@ -79,6 +84,9 @@ class TopicUpdateRequest(BaseModel):
     name: Name | None = None
     description: Description | None = None
     sort_order: SortOrder | None = None
+    expected_version: int = Field(
+        ge=1, description="打开编辑时的 row_version；不一致时返回 409，避免覆盖他人修改"
+    )
     reason: Reason
 
 

@@ -4,10 +4,10 @@ from collections import Counter
 from datetime import date, datetime, time, timedelta, timezone
 from typing import get_args
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from analytics_service.db import projection
+from analytics_service.db import projection, supervision_projection
 from analytics_service.projection import Status
 
 BEIJING = timezone(timedelta(hours=8))
@@ -103,6 +103,12 @@ def build_report(session: Session, start: date, end: date) -> dict:
 
     score_sum = sum(score * count for score, count in initial.items())
     satisfied = sum(count for score, count in initial.items() if score >= 3)
+    supervision_count, overdue_count = session.execute(
+        select(
+            func.count(),
+            func.count(func.distinct(supervision_projection.c.consultation_id)),
+        ).where(supervision_projection.c.created_at.between(since, until))
+    ).one()
     return {
         "from": start,
         "to": end,
@@ -123,6 +129,10 @@ def build_report(session: Session, start: date, end: date) -> dict:
             "satisfaction_rate": _percentage(satisfied, initial.total()),
         },
         "follow_ups": _ratings(follow_up),
-        # 督办记录由 FR-14 产生，当前状态无法反推历史超时次数。
-        "supervision": {"status": "not_ready", "overdue_count": None, "supervision_count": None},
+        # 督办次数按督办记录创建时间统计；超时单量按咨询去重。
+        "supervision": {
+            "status": "ready",
+            "overdue_count": overdue_count,
+            "supervision_count": supervision_count,
+        },
     }

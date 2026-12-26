@@ -116,11 +116,11 @@ def me(session: SessionDep, current: CurrentUserDep) -> SelfUserOut:
     return service.self_view(user)
 
 
-@router.patch("/me", response_model=SelfUserOut, summary="修改本人身份类别")
+@router.patch("/me", response_model=SelfUserOut, summary="修改本人手机号")
 def update_me(
     payload: ProfileUpdateRequest, session: SessionDep, current: CurrentUserDep
 ) -> SelfUserOut:
-    """仅学生可改本人身份类别；停用或令牌版本失效立即拒绝，写审计。"""
+    """仅学生可改本人手机号；身份类别等资料只读；停用或令牌版本失效立即拒绝，写审计。"""
 
     user = service.update_self_profile(session, current=current, payload=payload)
     session.commit()

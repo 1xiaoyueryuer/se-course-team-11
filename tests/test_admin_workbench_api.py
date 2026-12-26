@@ -10,7 +10,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from conftest import Platform
+from conftest import Platform, ensure_topic_unit
 
 FULL_ORIGINAL = (
     "【完整原文验证】教学楼三楼东侧走廊的照明设备夜间持续闪烁，已影响晚自习与通行安全。"
@@ -90,7 +90,11 @@ def context(platform: Platform, admin: str, staff_me: dict) -> dict[str, int]:
     topics = get(platform, admin, "/api/v1/topics", params={"page_size": 100})
     assert topics.status_code == 200
     assert topics.json()["items"]
-    return {"unit_id": int(staff_me["unit_id"]), "topic_id": int(topics.json()["items"][0]["id"])}
+    context = {"unit_id": int(staff_me["unit_id"]), "topic_id": int(topics.json()["items"][0]["id"])}
+    ensure_topic_unit(
+        platform, admin, topic_id=context["topic_id"], unit_id=context["unit_id"]
+    )
+    return context
 
 
 def submit(

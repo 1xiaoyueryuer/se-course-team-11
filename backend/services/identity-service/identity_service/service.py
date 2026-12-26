@@ -8,18 +8,20 @@
 """
 
 import hashlib
+import math
 import secrets
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import delete, func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from identity_service.config import get_settings
 from identity_service.db import SCHEMA
-from identity_service.models import AuthHandoff, RefreshToken, User, UserAudit
+from identity_service.models import AuthHandoff, LoginGuard, RefreshToken, User, UserAudit
 from identity_service.schemas import (
     AdminUserDetailOut,
     AdminUserOut,
@@ -217,13 +219,69 @@ def _write_audit(
     )
 
 
+def _login_guard(session: Session, *, username_key: str, now: datetime) -> LoginGuard:
+    """获取或创建登录失败记录并加行锁；未知用户名同样记录，避免枚举账号。"""
+
+    session.execute(
+        pg_insert(LoginGuard)
+        .values(
+            username_key=username_key,
+            failed_count=0,
+            first_failed_at=now,
+            updated_at=now,
+        )
+        .on_conflict_do_nothing(index_elements=["username_key"])
+    )
+    guard = session.scalars(
+        select(LoginGuard)
+        .where(LoginGuard.username_key == username_key)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).one()
+    return guard
+
+
 def authenticate(session: Session, *, username: str, password: str) -> User:
+    settings = get_settings()
+    now = _now()
+    username_key = username.strip().lower()[:64]
+    guard = _login_guard(session, username_key=username_key, now=now)
+    if guard.locked_until is not None and guard.locked_until > now:
+        retry_after = max(1, math.ceil((guard.locked_until - now).total_seconds()))
+        raise AppError(
+            ErrorCode.RATE_LIMITED,
+            "登录失败次数过多，请稍后重试",
+            headers={"Retry-After": str(retry_after)},
+        )
+    if guard.locked_until is not None and guard.locked_until <= now:
+        guard.locked_until = None
+        guard.failed_count = 0
+        guard.first_failed_at = now
+    if (
+        now - guard.first_failed_at
+    ).total_seconds() > settings.login_failure_window_seconds:
+        guard.failed_count = 0
+        guard.first_failed_at = now
+
     user = find_by_username(session, username)
     if user is None or not verify_password(password, user.password_hash):
-        # 账号不存在与口令错误返回同一错误码，避免暴露账号是否存在。
+        guard.failed_count += 1
+        guard.updated_at = now
+        if guard.failed_count >= settings.login_max_failures:
+            guard.locked_until = now + timedelta(seconds=settings.login_lock_seconds)
+            # 登录失败需要通过异常返回；先提交失败计数／锁定记录，避免被请求级回滚吞掉。
+            session.commit()
+            raise AppError(
+                ErrorCode.RATE_LIMITED,
+                "登录失败次数过多，请稍后重试",
+                headers={"Retry-After": str(settings.login_lock_seconds)},
+            )
+        session.commit()
         raise AppError(ErrorCode.INVALID_CREDENTIALS)
     if not user.is_active:
         raise AppError(ErrorCode.ACCOUNT_DISABLED)
+    # 登录成功清除该用户名的失败记录。
+    session.delete(guard)
     return user
 
 
@@ -570,21 +628,22 @@ def checked_current_user(session: Session, *, current: CurrentUser) -> User:
 def update_self_profile(
     session: Session, *, current: CurrentUser, payload: ProfileUpdateRequest
 ) -> User:
-    """学生在个人中心修改本人身份类别；写审计，不改变令牌版本。"""
+    """学生在个人中心修改本人手机号；写审计，不改变令牌版本。"""
 
     user = checked_current_user(session, current=current)
     if user.role != "student":
         raise AppError(ErrorCode.FORBIDDEN_ROLE)
-    if user.identity_category != payload.identity_category:
+    new_phone = payload.phone.strip() if payload.phone is not None else None
+    if user.phone != new_phone:
         before = safe_snapshot(user)
-        user.identity_category = payload.identity_category
+        user.phone = new_phone
         user.updated_by = user.id
         _write_audit(
             session,
             actor_id=user.id,
             target_id=user.id,
             action=AUDIT_UPDATE_PROFILE,
-            reason="本人修改身份类别",
+            reason="本人修改手机号" if new_phone else "本人清除手机号",
             before=before,
             after=safe_snapshot(user),
         )
@@ -675,6 +734,18 @@ def active_admins(session: Session) -> ProjectionListOut:
         items=[projection_view(user) for user in users],
         count=len(users),
     )
+
+
+def projections_by_ids(session: Session, *, user_ids: list[int]) -> ProjectionListOut:
+    """按 ID 批量读取最小投影，供其他服务在列表页补齐姓名，避免逐条 N+1 调用。"""
+
+    unique_ids = list(dict.fromkeys(user_ids))
+    if not unique_ids:
+        return ProjectionListOut(items=[], count=0)
+    users = session.scalars(select(User).where(User.id.in_(unique_ids))).all()
+    by_id = {user.id: user for user in users}
+    items = [projection_view(by_id[user_id]) for user_id in unique_ids if user_id in by_id]
+    return ProjectionListOut(items=items, count=len(items))
 
 
 def phone_projection(session: Session, *, user_id: int) -> PhoneOut:

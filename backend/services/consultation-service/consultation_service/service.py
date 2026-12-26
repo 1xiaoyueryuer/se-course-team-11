@@ -47,6 +47,8 @@ STUDENT_EVENT_TEXT = {
     "evaluation": "已提交评价",
     "evaluation_follow_up": "已提交追评",
     "rectification": "已提交整改说明",
+    "privacy_decided": "隐私处理申请已审批",
+    "privacy_withdrawn": "隐私处理申请已撤回",
 }
 EVALUATION_KIND_INITIAL = "initial"
 EVALUATION_KIND_FOLLOW_UP = "follow_up"
@@ -405,6 +407,28 @@ def _unit_or_404(directory: InternalClient, unit_id: int) -> dict:
     return data
 
 
+def _require_topic_unit(directory: InternalClient, topic_id: int, unit_id: int) -> None:
+    """提交时校验主题与受理单位存在启用关联（关联由管理员在目录端维护）。"""
+
+    data = directory.request(
+        "GET",
+        f"/internal/topic-units/{topic_id}/{unit_id}",
+        expected_status=(200, 404),
+    )
+    if (
+        not isinstance(data, dict)
+        or data.get("topic_id") != topic_id
+        or data.get("unit_id") != unit_id
+        or not data.get("associated")
+        or not data.get("is_active")
+    ):
+        raise AppError(
+            ErrorCode.VALIDATION_FAILED,
+            "所选受理单位不接收该主题的咨询，请选择该主题可受理的单位",
+            field_errors={"unit_id": "该单位与所选主题没有启用关联"},
+        )
+
+
 def _student_identity(identity: InternalClient, student_id: int) -> dict | None:
     data = identity.request(
         "GET", f"/internal/users/{student_id}/projection", expected_status=(200, 404)
@@ -419,6 +443,45 @@ def _student_phone(identity: InternalClient, student_id: int) -> str | None:
     if not isinstance(data, dict) or "user_id" not in data:
         return None
     return data.get("phone")
+
+
+def _privacy_requester_name(
+    identity: InternalClient | None, user_id: int
+) -> str | None:
+    if identity is None:
+        return None
+    try:
+        data = _student_identity(identity, user_id)
+    except AppError:
+        return None
+    return data.get("display_name") if data else None
+
+
+def _privacy_requester_names(
+    identity: InternalClient | None, user_ids: list[int]
+) -> dict[int, str]:
+    """批量读取申请人姓名投影；身份服务不可用时名称留空，不阻断申请列表。"""
+
+    if identity is None or not user_ids:
+        return {}
+    unique = list(dict.fromkeys(user_ids))
+    try:
+        data = identity.get_json(
+            "/internal/users/projections",
+            params={"ids": ",".join(str(user_id) for user_id in unique)},
+        )
+    except AppError:
+        return {}
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return {}
+    names: dict[int, str] = {}
+    for item in items:
+        if isinstance(item, dict) and isinstance(item.get("user_id"), int):
+            name = item.get("display_name")
+            if isinstance(name, str) and name:
+                names[item["user_id"]] = name
+    return names
 
 
 def compute_stage_due(directory: InternalClient, *, start: date) -> tuple[date, int]:
@@ -952,7 +1015,11 @@ def _evaluations(session: Session, consultation_id: int, *, public_only: bool) -
             "id": row.id,
             "kind": row.kind,
             "rating": row.rating,
-            "comment": row.comment,
+            "comment": (
+                row.public_comment
+                if public_only and row.public_comment is not None
+                else row.comment
+            ),
             "is_public": row.is_public,
             "created_at": _iso(row.created_at),
         }
@@ -991,7 +1058,11 @@ def _contacts(session: Session, consultation_id: int, *, public_only: bool) -> l
         {
             "id": row.id,
             "method": row.method,
-            "result": row.result,
+            "result": (
+                row.public_result
+                if public_only and row.public_result is not None
+                else row.result
+            ),
             "is_public": row.is_public,
             "created_at": _iso(row.created_at),
         }
@@ -1361,6 +1432,7 @@ def create_consultation(
 ) -> dict[str, Any]:
     topic = _topic_or_404(directory, payload.topic_id)
     unit = _unit_or_404(directory, payload.unit_id)
+    _require_topic_unit(directory, topic["topic_id"], unit["unit_id"])
     phone = None
     if payload.phone_included:
         phone = _student_phone(identity, actor.id)
@@ -1935,13 +2007,14 @@ def publish_progress(
     # 阶段完成，下一阶段从本次进展开始重新计时（同一咨询后续仍可再次超时）。
     _start_stage(consultation, directory, at=now)
     _bump(consultation)
+    public_text = payload.public_body or payload.content
     event = _event(
         session,
         consultation=consultation,
         event_type="progress",
         actor=actor,
         body=payload.content,
-        public_body=payload.content,
+        public_body=public_text,
         visibility="public",
     )
     _outbox(session, event_type="consultation.progress_changed.v1", consultation=consultation)
@@ -1951,7 +2024,7 @@ def publish_progress(
         consultation,
         source_type="timeline_event",
         source_id=event.id,
-        text=payload.content,
+        text=public_text,
     )
     session.flush()
     return {"consultation_id": consultation.id, "status": consultation.status}
@@ -1964,7 +2037,8 @@ def final_reply(
     _require_handler(consultation, actor)
     _require_open_for_handling(consultation)
     _check_expected(consultation, payload.expected_version)
-    consultation.final_reply = payload.content
+    public_text = payload.public_body or payload.content
+    consultation.final_reply = public_text
     if consultation.first_reply_at is None:
         consultation.first_reply_at = _now()
     consultation.status = CLOSED
@@ -1988,7 +2062,7 @@ def final_reply(
         event_type="final_reply",
         actor=actor,
         body=payload.content,
-        public_body=payload.content,
+        public_body=public_text,
         visibility="public",
     )
     _outbox(session, event_type="consultation.replied.v1", consultation=consultation)
@@ -2005,7 +2079,7 @@ def final_reply(
         consultation,
         source_type="final_reply",
         source_id=event.id,
-        text=payload.content,
+        text=public_text,
     )
     session.flush()
     return {"consultation_id": consultation.id, "status": consultation.status}
@@ -2074,11 +2148,13 @@ def add_contact_record(
         recorder_id=actor.id,
         method=payload.method,
         result=payload.result,
+        public_result=payload.result if payload.is_public else None,
         is_public=payload.is_public,
     )
     session.add(record)
+    session.flush()
     _bump(consultation)
-    _event(
+    event = _event(
         session,
         consultation=consultation,
         event_type="contact_record",
@@ -2086,10 +2162,23 @@ def add_contact_record(
         body=payload.result,
         public_body=payload.result if payload.is_public else None,
         visibility="public" if payload.is_public else "internal",
-        payload={"method": payload.method, "is_public": payload.is_public},
+        payload={
+            "contact_record_id": record.id,
+            "method": payload.method,
+            "is_public": payload.is_public,
+        },
     )
     _outbox(session, event_type="consultation.contact_recorded.v1", consultation=consultation)
     session.flush()
+    if payload.is_public:
+        _scan_public_text(
+            session,
+            consultation,
+            source_type="timeline_event",
+            source_id=event.id,
+            text=payload.result,
+        )
+        session.flush()
     return {"consultation_id": consultation.id, "contact_record_id": record.id}
 
 
@@ -2144,11 +2233,13 @@ def add_evaluation(
         student_id=actor.id,
         rating=payload.rating,
         comment=payload.comment,
+        public_comment=payload.comment if payload.is_public else None,
         is_public=payload.is_public,
     )
     session.add(evaluation)
+    session.flush()
     _bump(consultation)
-    _event(
+    event = _event(
         session,
         consultation=consultation,
         event_type="evaluation_follow_up" if follow_up else "evaluation",
@@ -2156,10 +2247,23 @@ def add_evaluation(
         body=payload.comment,
         public_body=payload.comment if payload.is_public else None,
         visibility="public" if payload.is_public else "internal",
-        payload={"rating": payload.rating, "is_public": payload.is_public},
+        payload={
+            "evaluation_id": evaluation.id,
+            "rating": payload.rating,
+            "is_public": payload.is_public,
+        },
     )
     _outbox(session, event_type="consultation.evaluation_added.v1", consultation=consultation)
     session.flush()
+    if payload.is_public and payload.comment:
+        _scan_public_text(
+            session,
+            consultation,
+            source_type="timeline_event",
+            source_id=event.id,
+            text=payload.comment,
+        )
+        session.flush()
     return {"consultation_id": consultation.id, "evaluation_id": evaluation.id, "kind": kind}
 
 
@@ -2571,7 +2675,11 @@ def decide_nomination(
 
 
 def create_privacy_request(
-    session: Session, *, actor: CurrentUser, payload
+    session: Session,
+    *,
+    actor: CurrentUser,
+    payload,
+    identity: InternalClient | None = None,
 ) -> dict[str, Any]:
     consultation = _load_for_actor(session, payload.consultation_id, actor)
     if not _is_public(consultation):
@@ -2595,14 +2703,19 @@ def create_privacy_request(
     )
     session.add(request)
     session.flush()
-    return _privacy_view(request)
+    return _privacy_view(
+        request, _privacy_requester_name(identity, request.requester_id)
+    )
 
 
-def _privacy_view(row: models.PrivacyRequest) -> dict[str, Any]:
+def _privacy_view(
+    row: models.PrivacyRequest, requester_name: str | None = None
+) -> dict[str, Any]:
     return {
         "id": row.id,
         "consultation_id": row.consultation_id,
         "requester_id": row.requester_id,
+        "requester_name": requester_name,
         "requester_role": row.requester_role,
         "request_type": row.request_type,
         "reason": row.reason,
@@ -2615,24 +2728,229 @@ def _privacy_view(row: models.PrivacyRequest) -> dict[str, Any]:
 
 
 def list_privacy_requests(
-    session: Session, *, actor: CurrentUser, params: PageParams, status: str | None = None
+    session: Session,
+    *,
+    actor: CurrentUser,
+    params: PageParams,
+    status: str | None = None,
+    consultation_id: int | None = None,
+    identity: InternalClient | None = None,
 ) -> dict[str, Any]:
+    if status and status not in models.PRIVACY_STATUSES:
+        raise AppError(
+            ErrorCode.VALIDATION_FAILED,
+            "状态取值不合法",
+            field_errors={"status": "取值不合法"},
+        )
     query = select(models.PrivacyRequest)
-    if actor.role == "admin":
-        pass
-    else:
+    if actor.role != "admin":
         query = query.where(models.PrivacyRequest.requester_id == actor.id)
+    if consultation_id is not None:
+        query = query.where(models.PrivacyRequest.consultation_id == consultation_id)
     if status:
         query = query.where(models.PrivacyRequest.status == status)
     total = session.scalar(select(func.count()).select_from(query.subquery())) or 0
-    rows = session.scalars(
-        query.order_by(models.PrivacyRequest.id.desc()).offset(params.offset).limit(params.limit)
+    rows = list(
+        session.scalars(
+            query.order_by(models.PrivacyRequest.id.desc())
+            .offset(params.offset)
+            .limit(params.limit)
+        )
     )
-    return build_page([_privacy_view(row) for row in rows], params, total)
+    names = _privacy_requester_names(identity, [row.requester_id for row in rows])
+    return build_page(
+        [_privacy_view(row, names.get(row.requester_id)) for row in rows], params, total
+    )
+
+
+def withdraw_privacy_request(
+    session: Session,
+    *,
+    actor: CurrentUser,
+    request_id: int,
+    identity: InternalClient | None = None,
+) -> dict[str, Any]:
+    """申请人撤回待审批申请：保留记录与时间线，释放再次申请入口。"""
+
+    request = session.scalars(
+        select(models.PrivacyRequest)
+        .where(models.PrivacyRequest.id == request_id)
+        .with_for_update()
+    ).one_or_none()
+    # 非申请人按不存在处理，避免枚举他人在途申请。
+    if request is None or request.requester_id != actor.id:
+        raise AppError(ErrorCode.NOT_FOUND, "申请不存在")
+    if request.status != "pending":
+        raise AppError(ErrorCode.CONFLICT, "只有待审批的隐私申请可以撤回")
+    consultation = _consultation_or_404(session, request.consultation_id)
+    request.status = "withdrawn"
+    request.decided_at = _now()
+    request.decision_reason = "申请人主动撤回申请"
+    _event(
+        session,
+        consultation=consultation,
+        event_type="privacy_withdrawn",
+        actor=actor,
+        reason="申请人主动撤回申请",
+        public_body="隐私处理申请已撤回",
+        payload={
+            "request_id": request.id,
+            "request_type": request.request_type,
+        },
+    )
+    session.flush()
+    return _privacy_view(
+        request, _privacy_requester_name(identity, request.requester_id)
+    )
+
+
+def _public_progress_events(
+    session: Session, consultation_id: int, *, for_update: bool = False
+) -> list[models.TimelineEvent]:
+    query = (
+        select(models.TimelineEvent)
+        .where(
+            models.TimelineEvent.consultation_id == consultation_id,
+            models.TimelineEvent.event_type == "progress",
+            models.TimelineEvent.visibility == "public",
+        )
+        .order_by(models.TimelineEvent.id)
+    )
+    if for_update:
+        query = query.with_for_update()
+    return list(session.scalars(query))
+
+
+def _suggest_public_redaction(text: str | None) -> tuple[str, str]:
+    current = text or ""
+    return current, _suggest_redacted_text(current, sensitive.detect_sensitive(current))
+
+
+def privacy_redaction_preview(
+    session: Session, *, actor: CurrentUser, request_id: int
+) -> dict[str, Any]:
+    """管理员批准打码前预览：返回公开正文、阶段进展与最终答复的当前值与建议遮挡文本。"""
+
+    _require_admin(actor, "只有学校管理员可以查看隐私申请打码预览")
+    request = session.get(models.PrivacyRequest, request_id)
+    if request is None:
+        raise AppError(ErrorCode.NOT_FOUND, "申请不存在")
+    if request.request_type != "redact":
+        raise AppError(ErrorCode.CONFLICT, "该申请不是打码申请")
+    consultation = _consultation_or_404(session, request.consultation_id)
+    content_current, content_suggested = _suggest_public_redaction(
+        consultation.public_content
+    )
+    progress_items = []
+    for event in _public_progress_events(session, consultation.id):
+        current, suggested = _suggest_public_redaction(event.public_body)
+        progress_items.append(
+            {"event_id": event.id, "current": current, "suggested": suggested}
+        )
+    final_reply = None
+    if consultation.final_reply is not None:
+        current, suggested = _suggest_public_redaction(consultation.final_reply)
+        final_reply = {"current": current, "suggested": suggested}
+    return {
+        "request_id": request.id,
+        "consultation_id": consultation.id,
+        "public_content": {"current": content_current, "suggested": content_suggested},
+        "progress_events": progress_items,
+        "final_reply": final_reply,
+    }
+
+
+def _apply_privacy_public_redaction(
+    session: Session, consultation: models.Consultation, payload
+) -> dict[str, Any]:
+    """批准打码时同步处理公开阶段进展与最终答复；未显式提供时按识别规则自动遮挡。"""
+
+    progress_rows = _public_progress_events(session, consultation.id, for_update=True)
+    allowed_progress = {row.id: row for row in progress_rows}
+    provided_progress = payload.redacted_progress or {}
+    invalid_ids = [event_id for event_id in provided_progress if event_id not in allowed_progress]
+    if invalid_ids:
+        raise AppError(
+            ErrorCode.VALIDATION_FAILED,
+            "遮挡后的公开阶段进展包含不属于该咨询的事件",
+            field_errors={"redacted_progress": "事件 ID 不属于该咨询的公开阶段进展"},
+        )
+    progress_before: list[dict[str, Any]] = []
+    progress_after: list[dict[str, Any]] = []
+    changed_progress_ids: list[int] = []
+    for row in progress_rows:
+        before = row.public_body or ""
+        if row.id in provided_progress:
+            after = provided_progress[row.id].strip()
+        else:
+            _, after = _suggest_public_redaction(before)
+        if not after:
+            raise AppError(
+                ErrorCode.VALIDATION_FAILED,
+                "遮挡后的公开阶段进展不能为空",
+                field_errors={f"redacted_progress.{row.id}": "不能为空"},
+            )
+        if after != before:
+            row.public_body = after
+            progress_before.append({"event_id": row.id, "text": before})
+            progress_after.append({"event_id": row.id, "text": after})
+            changed_progress_ids.append(row.id)
+
+    final_before = consultation.final_reply
+    final_after = final_before
+    final_reply_changed = False
+    if final_before is None and payload.redacted_final_reply is not None:
+        raise AppError(
+            ErrorCode.VALIDATION_FAILED,
+            "当前咨询没有最终答复",
+            field_errors={"redacted_final_reply": "没有可更新的最终答复"},
+        )
+    if final_before is not None:
+        if payload.redacted_final_reply is not None:
+            final_after = payload.redacted_final_reply.strip()
+        else:
+            _, final_after = _suggest_public_redaction(final_before)
+        if not final_after:
+            raise AppError(
+                ErrorCode.VALIDATION_FAILED,
+                "遮挡后的最终答复不能为空",
+                field_errors={"redacted_final_reply": "不能为空"},
+            )
+        if final_after != final_before:
+            consultation.final_reply = final_after
+            final_reply_changed = True
+            reply_events = list(
+                session.scalars(
+                    select(models.TimelineEvent)
+                    .where(
+                        models.TimelineEvent.consultation_id == consultation.id,
+                        models.TimelineEvent.event_type == "final_reply",
+                        models.TimelineEvent.visibility == "public",
+                    )
+                    .with_for_update()
+                )
+            )
+            matching = [event for event in reply_events if event.public_body == final_before]
+            for event in matching or reply_events[-1:]:
+                event.public_body = final_after
+
+    return {
+        "progress_before": progress_before,
+        "progress_after": progress_after,
+        "changed_progress_ids": changed_progress_ids,
+        "final_reply_before": final_before,
+        "final_reply_after": final_after,
+        "final_reply_changed": final_reply_changed,
+    }
 
 
 def decide_privacy_request(
-    session: Session, *, actor: CurrentUser, request_id: int, payload
+    session: Session,
+    *,
+    actor: CurrentUser,
+    request_id: int,
+    payload,
+    identity: InternalClient | None = None,
 ) -> dict[str, Any]:
     if actor.role != "admin":
         raise AppError(ErrorCode.FORBIDDEN_ROLE, "只有学校管理员可以审批隐私申请")
@@ -2645,6 +2963,11 @@ def decide_privacy_request(
         raise AppError(ErrorCode.CONFLICT, "该申请已处理")
     consultation = _consultation_or_404(session, request.consultation_id, for_update=True)
     action = "none"
+    event_payload: dict[str, Any] = {
+        "request_id": request.id,
+        "request_type": request.request_type,
+        "status": payload.status,
+    }
     if payload.status == "approved":
         if request.request_type == "redact":
             if not payload.redacted_content:
@@ -2653,8 +2976,10 @@ def decide_privacy_request(
                     "批准打码时必须提供遮挡后的公开版本正文",
                     field_errors={"redacted_content": "缺少遮挡后的正文"},
                 )
-            consultation.public_content = payload.redacted_content
+            before_public = consultation.public_content or ""
+            consultation.public_content = payload.redacted_content.strip()
             consultation.redacted_at = _now()
+            redaction = _apply_privacy_public_redaction(session, consultation, payload)
             action = "replaced"
             _supersede_consultation_findings(
                 session,
@@ -2662,6 +2987,31 @@ def decide_privacy_request(
                 reason="已通过人工隐私申请处理，自动提示失效",
                 source_type="public_content",
             )
+            for event_id in redaction["changed_progress_ids"]:
+                _supersede_pending_findings(
+                    session,
+                    consultation.id,
+                    source_type="timeline_event",
+                    source_id=event_id,
+                    reason="已通过人工隐私申请处理，自动提示失效",
+                )
+            if redaction["final_reply_changed"]:
+                _supersede_consultation_findings(
+                    session,
+                    consultation.id,
+                    reason="已通过人工隐私申请处理，自动提示失效",
+                    source_type="final_reply",
+                )
+            event_payload["before_value"] = {
+                "public_content": before_public,
+                "progress_events": redaction["progress_before"],
+                "final_reply": redaction["final_reply_before"],
+            }
+            event_payload["after_value"] = {
+                "public_content": consultation.public_content,
+                "progress_events": redaction["progress_after"],
+                "final_reply": redaction["final_reply_after"],
+            }
         else:
             consultation.visibility = "restricted"
             action = "retracted"
@@ -2681,10 +3031,21 @@ def decide_privacy_request(
         event_type="privacy_decided",
         actor=actor,
         reason=payload.decision_reason,
+        public_body=(
+            "隐私处理申请已通过" if payload.status == "approved" else "隐私处理申请已驳回"
+        ),
+        payload=event_payload,
+    )
+    _outbox(
+        session,
+        event_type="consultation.privacy_decided.v1",
+        consultation=consultation,
         payload={
             "request_id": request.id,
             "request_type": request.request_type,
-            "status": payload.status,
+            "decision_status": payload.status,
+            "requester_id": request.requester_id,
+            "requester_role": request.requester_role,
         },
     )
     if action != "none":
@@ -2695,7 +3056,12 @@ def decide_privacy_request(
             payload={"action": action, "request_id": request.id},
         )
     session.flush()
-    return {"request": _privacy_view(request), "publication_action": action}
+    return {
+        "request": _privacy_view(
+            request, _privacy_requester_name(identity, request.requester_id)
+        ),
+        "publication_action": action,
+    }
 
 
 # ---------------------------------------------------------------- 敏感信息提示管理（仅管理员）
@@ -2745,6 +3111,76 @@ def list_sensitive_findings(
     return build_page([_finding_view(session, row) for row in rows], params, total)
 
 
+def _linked_contact_record(
+    session: Session,
+    consultation_id: int,
+    event: models.TimelineEvent,
+    before_text: str,
+) -> models.ContactRecord | None:
+    record_id = (event.payload or {}).get("contact_record_id")
+    if isinstance(record_id, int):
+        record = session.scalars(
+            select(models.ContactRecord)
+            .where(
+                models.ContactRecord.id == record_id,
+                models.ContactRecord.consultation_id == consultation_id,
+            )
+            .with_for_update()
+        ).one_or_none()
+        if record is not None:
+            return record
+    if not before_text:
+        return None
+    return session.scalars(
+        select(models.ContactRecord)
+        .where(
+            models.ContactRecord.consultation_id == consultation_id,
+            models.ContactRecord.is_public.is_(True),
+            or_(
+                models.ContactRecord.result == before_text,
+                models.ContactRecord.public_result == before_text,
+            ),
+        )
+        .order_by(models.ContactRecord.id.desc())
+        .with_for_update()
+    ).first()
+
+
+def _linked_evaluation(
+    session: Session,
+    consultation_id: int,
+    event: models.TimelineEvent,
+    before_text: str,
+) -> models.Evaluation | None:
+    evaluation_id = (event.payload or {}).get("evaluation_id")
+    if isinstance(evaluation_id, int):
+        evaluation = session.scalars(
+            select(models.Evaluation)
+            .where(
+                models.Evaluation.id == evaluation_id,
+                models.Evaluation.consultation_id == consultation_id,
+            )
+            .with_for_update()
+        ).one_or_none()
+        if evaluation is not None:
+            return evaluation
+    if not before_text:
+        return None
+    return session.scalars(
+        select(models.Evaluation)
+        .where(
+            models.Evaluation.consultation_id == consultation_id,
+            models.Evaluation.is_public.is_(True),
+            or_(
+                models.Evaluation.comment == before_text,
+                models.Evaluation.public_comment == before_text,
+            ),
+        )
+        .order_by(models.Evaluation.id.desc())
+        .with_for_update()
+    ).first()
+
+
 def _apply_finding_public_text(
     session: Session,
     consultation: models.Consultation,
@@ -2775,6 +3211,17 @@ def _apply_finding_public_text(
             raise AppError(ErrorCode.CONFLICT, "提示对应的公开内容已不存在")
         before = event.public_body or ""
         event.public_body = new_text
+        consultation.redacted_at = _now()
+        if event.event_type == "contact_record":
+            record = _linked_contact_record(session, consultation.id, event, before)
+            if record is None:
+                raise AppError(ErrorCode.CONFLICT, "提示对应的公开联系记录已不存在")
+            record.public_result = new_text
+        elif event.event_type in ("evaluation", "evaluation_follow_up"):
+            evaluation = _linked_evaluation(session, consultation.id, event, before)
+            if evaluation is None:
+                raise AppError(ErrorCode.CONFLICT, "提示对应的公开评价已不存在")
+            evaluation.public_comment = new_text
         return before
     # final_reply：同时更新咨询最终答复与对应公开事件，原始答复保留在事件 body 中。
     if not consultation.final_reply:

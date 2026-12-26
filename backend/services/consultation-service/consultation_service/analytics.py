@@ -3,7 +3,7 @@
 from sqlalchemy import and_, case, func, select
 from sqlalchemy.orm import Session, aliased
 
-from consultation_service.models import Consultation, Evaluation, TimelineEvent
+from consultation_service.models import Consultation, Evaluation, Supervision, TimelineEvent
 from se_course_common.pagination import PageParams, build_page
 
 
@@ -67,5 +67,33 @@ def analytics_projection(session: Session, params: PageParams) -> dict:
             and_(follow_up.consultation_id == batch.c.id, follow_up.kind == "follow_up"),
         )
         .order_by(batch.c.id)
+    )
+    return build_page([dict(row) for row in session.execute(query).mappings()], params, total)
+
+
+def supervision_analytics_projection(session: Session, params: PageParams) -> dict:
+    """按督办记录分页输出历史事实；只带单位、主题快照，不含学生身份与正文。"""
+
+    total = session.scalar(select(func.count()).select_from(Supervision)) or 0
+    query = (
+        select(
+            Supervision.id,
+            Supervision.consultation_id,
+            Consultation.unit_id,
+            Consultation.unit_name,
+            Consultation.topic_id,
+            Consultation.topic_name,
+            Supervision.trigger_type,
+            Supervision.rule_version,
+            Supervision.stage_no,
+            Supervision.due_at,
+            Supervision.status,
+            Supervision.created_at,
+            Supervision.resolved_at,
+        )
+        .join(Consultation, Consultation.id == Supervision.consultation_id)
+        .order_by(Supervision.id)
+        .offset(params.offset)
+        .limit(params.limit)
     )
     return build_page([dict(row) for row in session.execute(query).mappings()], params, total)

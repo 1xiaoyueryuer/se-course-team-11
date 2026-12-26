@@ -6,7 +6,7 @@ import uuid
 import httpx
 import pytest
 
-from conftest import Platform
+from conftest import Platform, ensure_topic_unit
 
 PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8AAAwAB/wGEhwcAAAAASUVORK5CYII="
@@ -88,6 +88,7 @@ def staff_context(platform: Platform, admin: str) -> tuple[str, dict]:
         },
     )
     assert created.status_code == 201, created.text
+    ensure_topic_unit(platform, admin, topic_id=topic["id"], unit_id=unit["id"])
     return login(platform, username, STAFF_PASSWORD), {
         "unit_id": unit["id"],
         "topic_id": topic["id"],

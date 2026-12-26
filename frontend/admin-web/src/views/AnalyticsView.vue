@@ -117,6 +117,7 @@ onMounted(load)
         <span>超时单量 <b>{{ report.supervision.overdue_count ?? '—' }}</b></span>
         <span>督办次数 <b>{{ report.supervision.supervision_count ?? '—' }}</b></span>
         <span v-if="report.supervision.status === 'not_ready'">待接入自动督办记录</span>
+        <span v-else>按督办记录创建时间统计，超时单量按咨询去重</span>
       </div>
 
       <el-empty v-if="report.no_data" class="page-card" description="所选日期内暂无提交、办结或评价记录" />

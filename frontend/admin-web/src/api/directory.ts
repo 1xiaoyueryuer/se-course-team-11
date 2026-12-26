@@ -35,6 +35,7 @@ export interface UnitUpdateBody {
   kind?: string
   description?: string | null
   sort_order?: number
+  expected_version: number
   reason: string
 }
 
@@ -50,6 +51,7 @@ export interface TopicUpdateBody {
   name?: string
   description?: string | null
   sort_order?: number
+  expected_version: number
   reason: string
 }
 
@@ -125,7 +127,9 @@ export async function setTopicUnit(body: {
   is_active: boolean
   reason: string
 }): Promise<TopicUnit> {
-  const { data } = await http.put<TopicUnit>('/api/v1/topic-units', body)
+  const { data } = await http.put<TopicUnit>('/api/v1/topic-units', body, {
+    headers: withIdempotencyKey(newIdempotencyKey()),
+  })
   return data
 }
 

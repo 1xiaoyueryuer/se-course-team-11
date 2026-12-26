@@ -76,11 +76,13 @@ class SupplementRequest(Request):
 
 class ProgressRequest(Request):
     content: ShortBody
+    public_body: ShortBody | None = None
     expected_version: int | None = Field(default=None, ge=1)
 
 
 class FinalReplyRequest(Request):
     content: ReplyBody
+    public_body: ReplyBody | None = None
     expected_version: int | None = Field(default=None, ge=1)
 
 
@@ -166,11 +168,20 @@ class PrivacyRequestCreate(Request):
     reason: Reason
 
 
+class PrivacyWithdrawRequest(Request):
+    """申请人撤回待审批隐私申请；无业务字段，保留幂等键与统一请求体。"""
+
+
 class PrivacyDecisionRequest(Request):
     status: Literal["approved", "rejected"]
     decision_reason: Reason
     # 批准打码时必须给出遮挡后的公开版本正文。
     redacted_content: str | None = Field(default=None, min_length=1, max_length=1000)
+    # 可选：批准打码时同步更新公开阶段进展与最终答复；未提供时按敏感模式自动遮挡。
+    redacted_progress: dict[
+        int, Annotated[str, Field(min_length=1, max_length=2000)]
+    ] | None = None
+    redacted_final_reply: str | None = Field(default=None, min_length=1, max_length=2000)
 
 
 class SensitiveRedactRequest(Request):

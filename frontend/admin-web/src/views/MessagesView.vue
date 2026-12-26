@@ -16,6 +16,7 @@ const messageStore = useMessageStore()
 const TYPE_LABELS: Record<MessageType, string> = {
   consultation_closed: '办结通知',
   supervision_timeout: '超时督办',
+  privacy_decided: '隐私审批',
 }
 
 const items = ref<MessageItem[]>([])
@@ -34,6 +35,7 @@ const typeOptions = computed(() => {
   } else {
     options.push({ label: '超时督办', value: 'supervision_timeout' })
   }
+  options.push({ label: '隐私审批', value: 'privacy_decided' })
   return options
 })
 

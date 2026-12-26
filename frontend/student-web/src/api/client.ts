@@ -1,13 +1,16 @@
 /**
  * HTTP 客户端：统一携带访问令牌、解析后端的扁平错误信封。
  *
- * 访问令牌只放 sessionStorage（关闭标签页即失效），不在前端保存口令；令牌失效时清空并交给
- * 路由守卫跳登录页。后端错误信封为 {"code","message","request_id","field_errors"?}。
+ * 访问令牌与刷新令牌放 sessionStorage（按标签页隔离，关闭标签页即失效），不在前端保存口令。
+ * 访问令牌过期（401）时用刷新令牌调用 /api/v1/auth/refresh 自动续期并重试原请求；刷新失败或
+ * 账号失效时清空令牌并交给路由守卫跳登录页。后端错误信封为
+ * {"code","message","request_id","field_errors"?}。
  */
 
-import axios, { AxiosError, type AxiosInstance } from 'axios'
+import axios, { AxiosError, type AxiosInstance, type InternalAxiosRequestConfig } from 'axios'
 
 const TOKEN_KEY = 'se-student-access-token'
+const REFRESH_TOKEN_KEY = 'se-student-refresh-token'
 
 export interface ApiError {
   code: string
@@ -17,7 +20,16 @@ export interface ApiError {
   status: number
 }
 
+interface RefreshedTokens {
+  access_token: string
+  refresh_token: string
+}
+
+type RetriableConfig = InternalAxiosRequestConfig & { _retry?: boolean }
+
 let onUnauthorized: (() => void) | null = null
+let refreshPromise: Promise<string> | null = null
+let sessionExpired = false
 
 export function setUnauthorizedHandler(handler: () => void): void {
   onUnauthorized = handler
@@ -27,11 +39,17 @@ export const tokenStore = {
   get(): string | null {
     return sessionStorage.getItem(TOKEN_KEY)
   },
-  set(token: string): void {
-    sessionStorage.setItem(TOKEN_KEY, token)
+  getRefresh(): string | null {
+    return sessionStorage.getItem(REFRESH_TOKEN_KEY)
+  },
+  setTokens(accessToken: string, refreshToken: string): void {
+    sessionStorage.setItem(TOKEN_KEY, accessToken)
+    sessionStorage.setItem(REFRESH_TOKEN_KEY, refreshToken)
+    sessionExpired = false
   },
   clear(): void {
     sessionStorage.removeItem(TOKEN_KEY)
+    sessionStorage.removeItem(REFRESH_TOKEN_KEY)
   },
 }
 
@@ -40,6 +58,44 @@ export const http: AxiosInstance = axios.create({
   // 问答要走向量召回 + 相关性审核 + 生成，串联多次模型调用，20s 偏短；放宽到 120s。
   timeout: 120000,
 })
+
+const refreshClient: AxiosInstance = axios.create({
+  baseURL: import.meta.env.VITE_API_BASE_URL ?? '',
+  timeout: 20000,
+})
+
+const REFRESH_EXEMPT_PATHS = [
+  '/api/v1/auth/login',
+  '/api/v1/auth/logout',
+  '/api/v1/auth/refresh',
+  '/api/v1/auth/handoff/exchange',
+]
+
+function isRefreshExempt(config: RetriableConfig): boolean {
+  const url = config.url ?? ''
+  return REFRESH_EXEMPT_PATHS.some((path) => url.includes(path))
+}
+
+function expireSession(): void {
+  if (sessionExpired) {
+    return
+  }
+  sessionExpired = true
+  tokenStore.clear()
+  onUnauthorized?.()
+}
+
+async function refreshAccessToken(): Promise<string> {
+  const refreshToken = tokenStore.getRefresh()
+  if (!refreshToken) {
+    throw new Error('缺少刷新令牌')
+  }
+  const { data } = await refreshClient.post<RefreshedTokens>('/api/v1/auth/refresh', {
+    refresh_token: refreshToken,
+  })
+  tokenStore.setTokens(data.access_token, data.refresh_token)
+  return data.access_token
+}
 
 http.interceptors.request.use((config) => {
   const token = tokenStore.get()
@@ -51,10 +107,26 @@ http.interceptors.request.use((config) => {
 
 http.interceptors.response.use(
   (response) => response,
-  (error: AxiosError) => {
-    if (error.response?.status === 401) {
-      tokenStore.clear()
-      onUnauthorized?.()
+  async (error: AxiosError) => {
+    const original = error.config as RetriableConfig | undefined
+    if (error.response?.status === 401 && original && !isRefreshExempt(original)) {
+      if (!original._retry && tokenStore.getRefresh()) {
+        original._retry = true
+        try {
+          if (!refreshPromise) {
+            refreshPromise = refreshAccessToken().finally(() => {
+              refreshPromise = null
+            })
+          }
+          const accessToken = await refreshPromise
+          original.headers.set('Authorization', `Bearer ${accessToken}`)
+          return http(original)
+        } catch (refreshError) {
+          expireSession()
+          return Promise.reject(refreshError)
+        }
+      }
+      expireSession()
     }
     return Promise.reject(error)
   },

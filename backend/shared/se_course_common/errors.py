@@ -83,6 +83,7 @@ class AppError(Exception):
         message: str | None = None,
         *,
         field_errors: dict[str, str] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         if code not in ERROR_STATUS:
             raise ValueError(f"未映射的错误码：{code}")
@@ -90,6 +91,7 @@ class AppError(Exception):
         self.message = message or DEFAULT_MESSAGE.get(code, "请求处理失败")
         self.field_errors = dict(field_errors or {})
         self.status_code = ERROR_STATUS[code]
+        self.headers = dict(headers or {})
         super().__init__(self.message)
 
 

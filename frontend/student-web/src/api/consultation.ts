@@ -45,11 +45,17 @@ export interface RectificationPayload {
   description: string
 }
 
+export interface CreateConsultationResult {
+  consultation_id: number
+  status: string
+  row_version: number
+}
+
 export async function createConsultation(
   payload: CreateConsultationPayload,
   idempotencyKey: string,
-): Promise<ConsultationDetail> {
-  const { data } = await http.post<ConsultationDetail>(
+): Promise<CreateConsultationResult> {
+  const { data } = await http.post<CreateConsultationResult>(
     '/api/v1/consultations',
     payload,
     { headers: withIdempotencyKey(idempotencyKey) },

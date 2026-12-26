@@ -80,6 +80,7 @@ export interface Unit {
   sort_order: number
   is_active: boolean
   source: 'admin' | 'simulation_snapshot'
+  row_version: number
 }
 
 export interface Topic {
@@ -89,6 +90,7 @@ export interface Topic {
   description: string | null
   sort_order: number
   is_active: boolean
+  row_version: number
 }
 
 export interface TopicUnit {
@@ -199,12 +201,13 @@ export interface AdminConsultationImages {
 }
 
 export type PrivacyRequestType = 'redact' | 'visibility_change'
-export type PrivacyRequestStatus = 'pending' | 'approved' | 'rejected'
+export type PrivacyRequestStatus = 'pending' | 'approved' | 'rejected' | 'withdrawn'
 
 export interface PrivacyRequest {
   id: number
   consultation_id: number
   requester_id: number
+  requester_name: string | null
   requester_role: Role | string
   request_type: PrivacyRequestType
   reason: string
@@ -213,4 +216,21 @@ export interface PrivacyRequest {
   decided_at: string | null
   decision_reason: string | null
   created_at: string
+}
+
+export interface PrivacyRedactionText {
+  current: string
+  suggested: string
+}
+
+export interface PrivacyRedactionProgressItem extends PrivacyRedactionText {
+  event_id: number
+}
+
+export interface PrivacyRedactionPreview {
+  request_id: number
+  consultation_id: number
+  public_content: PrivacyRedactionText
+  progress_events: PrivacyRedactionProgressItem[]
+  final_reply: PrivacyRedactionText | null
 }

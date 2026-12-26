@@ -85,7 +85,9 @@ function pageChanged(): void {
     <el-table v-loading="loading" :data="list" style="width: 100%">
       <el-table-column label="#" width="60">
         <template #default="{ row }: { row: PublicConsultation }">
-          <el-link type="primary" :href="`#/public/${row.id}`">{{ row.id }}</el-link>
+          <router-link :to="{ name: 'public-detail', params: { id: row.id } }" class="detail-link">
+            {{ row.id }}
+          </router-link>
         </template>
       </el-table-column>
       <el-table-column label="类型" width="100">
@@ -118,6 +120,13 @@ function pageChanged(): void {
           {{ row.redacted ? '是' : '否' }}
         </template>
       </el-table-column>
+      <el-table-column label="操作" width="100" fixed="right">
+        <template #default="{ row }: { row: PublicConsultation }">
+          <router-link :to="{ name: 'public-detail', params: { id: row.id } }" class="detail-link">
+            查看详情
+          </router-link>
+        </template>
+      </el-table-column>
     </el-table>
 
     <el-pagination
@@ -131,3 +140,14 @@ function pageChanged(): void {
     />
   </div>
 </template>
+
+<style scoped>
+.detail-link {
+  color: #409eff;
+  text-decoration: none;
+}
+
+.detail-link:hover {
+  text-decoration: underline;
+}
+</style>

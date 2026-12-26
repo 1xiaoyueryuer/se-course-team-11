@@ -186,7 +186,7 @@ async function submitDecision(): Promise<void> {
     </div>
 
     <div class="toolbar">
-      <el-radio-group v-model="query.status" @change="search">
+      <el-radio-group v-model="query.status" aria-label="按审批状态筛选" @change="search">
         <el-radio-button value="pending">待审批</el-radio-button>
         <el-radio-button value="approved">已同意</el-radio-button>
         <el-radio-button value="rejected">已拒绝</el-radio-button>
@@ -344,7 +344,7 @@ async function submitDecision(): Promise<void> {
 }
 
 .link {
-  color: #409eff;
+  color: #1d4ed8;
   text-decoration: none;
 }
 
@@ -368,5 +368,20 @@ async function submitDecision(): Promise<void> {
 .decision-target {
   margin-bottom: 12px;
   line-height: 1.7;
+}
+
+@media (max-width: 768px) {
+  .heading {
+    flex-wrap: wrap;
+  }
+
+  .heading h2 {
+    font-size: 20px;
+  }
+
+  .reason-text,
+  .decision-reason {
+    overflow-wrap: anywhere;
+  }
 }
 </style>

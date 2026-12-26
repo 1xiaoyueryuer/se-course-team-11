@@ -913,6 +913,20 @@ def _events(
                 }
             )
             continue
+        if row.event_type == "contact_record":
+            # 本人可见全部联系结果（含非公开）的方式与结果；事件载荷不含电话号码。
+            items.append(
+                {
+                    "id": row.id,
+                    "event_type": row.event_type,
+                    "actor_role": row.actor_role,
+                    "text": row.body,
+                    "method": row.payload.get("method"),
+                    "is_public": bool(row.payload.get("is_public", False)),
+                    "created_at": _iso(row.created_at),
+                }
+            )
+            continue
         text = row.public_body or STUDENT_EVENT_TEXT.get(row.event_type)
         if not text:
             continue

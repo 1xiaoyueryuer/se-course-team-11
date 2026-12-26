@@ -102,9 +102,13 @@ def main():
                 raise ValueError("--base 必须是完整提交 SHA")
             if not re.fullmatch(r"[a-fA-F0-9]{40}|HEAD", args.head):
                 raise ValueError("--head 必须是完整提交 SHA 或 HEAD")
-            titles = git("log", "--format=%s", f"{args.base}..{args.head}").splitlines()
+            # 仓库规则禁止对成员分支强推，已推送的合并提交标题无法再修改；
+            # 因此只检查功能提交标题，合并提交保留 Git 默认标题也不阻塞 CI。
+            titles = git("log", "--no-merges", "--format=%s", f"{args.base}..{args.head}").splitlines()
         elif args.check_head:
-            titles = [git("log", "-1", "--format=%s").strip()]
+            parents = git("log", "-1", "--format=%P").strip().split()
+            if len(parents) < 2:
+                titles = [git("log", "-1", "--format=%s").strip()]
         for title in titles:
             problem = title_error(title)
             if problem:

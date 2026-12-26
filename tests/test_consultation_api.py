@@ -14,7 +14,7 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
-from conftest import Platform
+from conftest import Platform, ensure_topic_unit
 
 INTERNAL = {"X-Internal-Token": "integration-test-internal-token"}
 PNG = base64.b64decode(
@@ -88,7 +88,14 @@ def directory_context(platform: Platform, admin: str) -> dict:
     active = [unit for unit in units if unit["is_active"]]
     topics = get(platform, admin, "/api/v1/topics?page_size=100").json()["items"]
     assert len(active) >= 2 and topics, "目录种子数据不足，无法验证跨单位场景"
-    return {"unit_a": active[0]["id"], "unit_b": active[1]["id"], "topic": topics[0]["id"]}
+    context = {"unit_a": active[0]["id"], "unit_b": active[1]["id"], "topic": topics[0]["id"]}
+    ensure_topic_unit(
+        platform, admin, topic_id=context["topic"], unit_id=context["unit_a"]
+    )
+    ensure_topic_unit(
+        platform, admin, topic_id=context["topic"], unit_id=context["unit_b"]
+    )
+    return context
 
 
 def create_staff(platform: Platform, admin_token: str, *, unit_id: int, label: str) -> str:
@@ -305,6 +312,87 @@ def test_submit_rejects_invalid_fields_and_foreign_images(
     assert unsupported_image.status_code == 415
 
     assert submit(platform, student_one, directory_context, type="unknown").status_code == 422
+
+
+def test_submit_requires_active_topic_unit_association(
+    platform: Platform,
+    admin: str,
+    student_one: str,
+    directory_context: dict,
+) -> None:
+    created_topic = post(
+        platform,
+        admin,
+        "/api/v1/topics",
+        {
+            "code": f"it-assoc-{uuid.uuid4().hex[:8]}",
+            "name": f"关联校验主题{uuid.uuid4().hex[:6]}",
+            "description": "集成测试主题—单位关联校验",
+            "sort_order": 900,
+            "reason": "集成测试创建关联校验主题",
+        },
+    )
+    assert created_topic.status_code == 201, created_topic.text
+    topic_id = int(created_topic.json()["id"])
+
+    units = get(platform, admin, "/api/v1/units?page_size=100").json()["items"]
+    target = next(
+        unit
+        for unit in units
+        if unit["is_active"]
+        and unit["id"] not in {directory_context["unit_a"], directory_context["unit_b"]}
+    )
+
+    def link(active: bool, reason: str) -> httpx.Response:
+        return httpx.put(
+            f"{platform.gateway_url}/api/v1/topic-units",
+            headers=auth(admin),
+            json={
+                "topic_id": topic_id,
+                "unit_id": target["id"],
+                "is_active": active,
+                "reason": reason,
+            },
+            timeout=15,
+        )
+
+    unassociated = submit(
+        platform,
+        student_one,
+        directory_context,
+        topic_id=topic_id,
+        unit_id=target["id"],
+    )
+    assert unassociated.status_code == 422, unassociated.text
+    assert unassociated.json()["code"] == "VALIDATION_FAILED"
+    assert "unit_id" in unassociated.json()["field_errors"]
+
+    created_link = link(False, "集成测试创建停用关联")
+    assert created_link.status_code == 200, created_link.text
+    hidden = get(platform, student_one, f"/api/v1/topic-units?topic_id={topic_id}")
+    assert hidden.status_code == 200 and hidden.json()["total"] == 0
+    inactive = submit(
+        platform,
+        student_one,
+        directory_context,
+        topic_id=topic_id,
+        unit_id=target["id"],
+    )
+    assert inactive.status_code == 422, inactive.text
+    assert "unit_id" in inactive.json()["field_errors"]
+
+    activated = link(True, "集成测试启用主题—单位关联")
+    assert activated.status_code == 200, activated.text
+    listed = get(platform, student_one, f"/api/v1/topic-units?topic_id={topic_id}")
+    assert listed.status_code == 200 and listed.json()["total"] == 1
+    accepted = submit(
+        platform,
+        student_one,
+        directory_context,
+        topic_id=topic_id,
+        unit_id=target["id"],
+    )
+    assert accepted.status_code == 201, accepted.text
 
 
 def test_other_student_cannot_see_or_change(

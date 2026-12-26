@@ -5,7 +5,7 @@ import { useRouter, useRoute } from 'vue-router'
 
 import { newIdempotencyKey, toApiError } from '@/api/client'
 import { createConsultation, uploadImage } from '@/api/consultation'
-import { fetchTopics, fetchUnits } from '@/api/directory'
+import { fetchTopics, fetchTopicUnits, fetchUnits } from '@/api/directory'
 import { useAuthStore } from '@/stores/auth'
 import type { ConsultationType, Topic, Unit, Visibility } from '@/types/api'
 
@@ -31,6 +31,9 @@ const confirmVisibility = ref(false)
 
 const topics = ref<Topic[]>([])
 const units = ref<Unit[]>([])
+const availableUnits = ref<Unit[]>([])
+const unitsLoading = ref(false)
+const unitsError = ref('')
 const imageIds = ref<number[]>([])
 const imageUrls = ref<string[]>([])
 const uploading = ref(false)
@@ -40,6 +43,13 @@ const fieldErrors = ref<Record<string, string>>({})
 
 const contentLength = computed(() => content.value.length)
 const hasPhone = computed(() => auth.user?.has_phone === true)
+const unitPlaceholder = computed(() => {
+  if (!topicId.value) return '请先选择主题'
+  if (unitsLoading.value) return '正在加载可受理单位…'
+  if (unitsError.value) return '可受理单位加载失败'
+  if (availableUnits.value.length === 0) return '该主题暂无可受理单位'
+  return '选择受理单位'
+})
 
 onMounted(async () => {
   // 从智能问答转人工过来时，预填咨询内容（只预填正文，不自动选择主题/单位）
@@ -59,6 +69,32 @@ onMounted(async () => {
   }
 })
 
+async function handleTopicChange(value: number | null): Promise<void> {
+  unitId.value = null
+  availableUnits.value = []
+  unitsError.value = ''
+  if (!value) {
+    unitsLoading.value = false
+    return
+  }
+  unitsLoading.value = true
+  try {
+    const page = await fetchTopicUnits({ topic_id: value, page_size: 100 })
+    if (topicId.value !== value) return
+    const allowedUnitIds = new Set(
+      page.items.filter((item) => item.is_active).map((item) => item.unit_id),
+    )
+    availableUnits.value = units.value.filter((unit) => allowedUnitIds.has(unit.id))
+  } catch (error) {
+    if (topicId.value === value) {
+      unitsError.value = toApiError(error).message
+    }
+  } finally {
+    if (topicId.value === value) {
+      unitsLoading.value = false
+    }
+  }
+}
 
 async function handleUpload(file: File): Promise<void> {
   uploading.value = true
@@ -161,6 +197,7 @@ async function submit(): Promise<void> {
           filterable
           placeholder="选择主题"
           style="width: 100%"
+          @change="handleTopicChange"
         >
           <el-option
             v-for="topic in topics"
@@ -175,11 +212,25 @@ async function submit(): Promise<void> {
         <el-select
           v-model="unitId"
           filterable
-          placeholder="选择受理单位"
+          :disabled="!topicId || unitsLoading"
+          :loading="unitsLoading"
+          :placeholder="unitPlaceholder"
           style="width: 100%"
         >
-          <el-option v-for="unit in units" :key="unit.id" :label="unit.name" :value="unit.id" />
+          <el-option
+            v-for="unit in availableUnits"
+            :key="unit.id"
+            :label="unit.name"
+            :value="unit.id"
+          />
         </el-select>
+        <div
+          v-if="topicId && !unitsLoading && !unitsError && availableUnits.length === 0"
+          class="muted"
+        >
+          该主题暂未配置可受理单位，请联系学校管理员维护主题—单位关联。
+        </div>
+        <div v-if="unitsError" class="field-error">{{ unitsError }}</div>
       </el-form-item>
 
       <el-form-item label="正文（10—1000 字）" :error="fieldErrors.content">
@@ -258,6 +309,13 @@ async function submit(): Promise<void> {
 </template>
 
 <style scoped>
+.field-error {
+  margin-top: 4px;
+  color: #f56c6c;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .image-row {
   display: flex;
   flex-wrap: wrap;

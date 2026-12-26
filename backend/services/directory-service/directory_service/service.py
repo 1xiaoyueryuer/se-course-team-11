@@ -148,6 +148,31 @@ def get_unit(session: Session, unit_id: int) -> models.Unit:
     return unit
 
 
+def _lock_unit(session: Session, unit_id: int) -> models.Unit:
+    """锁定当前行再比较版本，保证“检查版本→写入”之间不被并发改动穿插。"""
+
+    unit = session.scalar(
+        select(models.Unit)
+        .where(models.Unit.id == unit_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if unit is None:
+        raise AppError(ErrorCode.NOT_FOUND, "单位不存在")
+    return unit
+
+
+def _ensure_expected_version(
+    row_version: int, expected_version: int, label: str
+) -> None:
+    if row_version != expected_version:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "数据已被其他人修改，请刷新后重试",
+            field_errors={"expected_version": f"{label}已被其他人修改，请刷新后重新编辑"},
+        )
+
+
 def _unit_conflict(session: Session, *, code: str | None, name: str, exclude_id: int | None) -> None:
     fields: dict[str, str] = {}
     if code is not None:
@@ -175,6 +200,7 @@ def create_unit(session: Session, *, actor_id: int, payload: schemas.UnitCreateR
         sort_order=payload.sort_order,
         is_active=True,
         source="admin",
+        row_version=1,
         created_by=actor_id,
         updated_by=actor_id,
     )
@@ -209,7 +235,8 @@ def update_unit(
     unit_id: int,
     payload: schemas.UnitUpdateRequest,
 ) -> models.Unit:
-    unit = get_unit(session, unit_id)
+    unit = _lock_unit(session, unit_id)
+    _ensure_expected_version(unit.row_version, payload.expected_version, "单位")
     before = unit_snapshot(unit)
     if payload.name is not None and payload.name != unit.name:
         _unit_conflict(session, code=None, name=payload.name, exclude_id=unit.id)
@@ -224,6 +251,7 @@ def update_unit(
     after = unit_snapshot(unit)
     if before == after:
         raise AppError(ErrorCode.CONFLICT, "提交内容与当前值相同，未产生变更")
+    unit.row_version += 1
     _flush_unit(session)
     write_audit(
         session,
@@ -247,7 +275,7 @@ def set_unit_active(
     is_active: bool,
     reason: str,
 ) -> models.Unit:
-    unit = get_unit(session, unit_id)
+    unit = _lock_unit(session, unit_id)
     if unit.is_active is is_active:
         raise AppError(
             ErrorCode.CONFLICT, "单位已是该状态" if is_active else "单位已是停用状态"
@@ -255,6 +283,7 @@ def set_unit_active(
     before = unit_snapshot(unit)
     unit.is_active = is_active
     unit.updated_by = actor_id
+    unit.row_version += 1
     _flush_unit(session)
     write_audit(
         session,
@@ -317,6 +346,20 @@ def get_topic(session: Session, topic_id: int) -> models.Topic:
     return topic
 
 
+def _lock_topic(session: Session, topic_id: int) -> models.Topic:
+    """锁定当前行再比较版本，保证“检查版本→写入”之间不被并发改动穿插。"""
+
+    topic = session.scalar(
+        select(models.Topic)
+        .where(models.Topic.id == topic_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if topic is None:
+        raise AppError(ErrorCode.NOT_FOUND, "主题不存在")
+    return topic
+
+
 def _topic_conflict(
     session: Session, *, code: str | None, name: str, exclude_id: int | None
 ) -> None:
@@ -354,6 +397,7 @@ def create_topic(
         description=payload.description,
         sort_order=payload.sort_order,
         is_active=True,
+        row_version=1,
         created_by=actor_id,
         updated_by=actor_id,
     )
@@ -380,7 +424,8 @@ def update_topic(
     topic_id: int,
     payload: schemas.TopicUpdateRequest,
 ) -> models.Topic:
-    topic = get_topic(session, topic_id)
+    topic = _lock_topic(session, topic_id)
+    _ensure_expected_version(topic.row_version, payload.expected_version, "主题")
     before = topic_snapshot(topic)
     if payload.name is not None and payload.name != topic.name:
         _topic_conflict(session, code=None, name=payload.name, exclude_id=topic.id)
@@ -393,6 +438,7 @@ def update_topic(
     after = topic_snapshot(topic)
     if before == after:
         raise AppError(ErrorCode.CONFLICT, "提交内容与当前值相同，未产生变更")
+    topic.row_version += 1
     _flush_topic(session)
     write_audit(
         session,
@@ -416,12 +462,13 @@ def set_topic_active(
     is_active: bool,
     reason: str,
 ) -> models.Topic:
-    topic = get_topic(session, topic_id)
+    topic = _lock_topic(session, topic_id)
     if topic.is_active is is_active:
         raise AppError(ErrorCode.CONFLICT, "主题已是该状态")
     before = topic_snapshot(topic)
     topic.is_active = is_active
     topic.updated_by = actor_id
+    topic.row_version += 1
     _flush_topic(session)
     write_audit(
         session,

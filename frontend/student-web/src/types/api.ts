@@ -173,6 +173,12 @@ export interface Topic {
   is_active: boolean
 }
 
+export interface TopicUnit {
+  id: number
+  topic_id: number
+  topic_name: string
+  unit_id: number
+  unit_name: string
   is_active: boolean
 }
 

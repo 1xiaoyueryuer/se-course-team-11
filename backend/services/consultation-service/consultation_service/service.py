@@ -407,6 +407,28 @@ def _unit_or_404(directory: InternalClient, unit_id: int) -> dict:
     return data
 
 
+def _require_topic_unit(directory: InternalClient, topic_id: int, unit_id: int) -> None:
+    """提交时校验主题与受理单位存在启用关联（关联由管理员在目录端维护）。"""
+
+    data = directory.request(
+        "GET",
+        f"/internal/topic-units/{topic_id}/{unit_id}",
+        expected_status=(200, 404),
+    )
+    if (
+        not isinstance(data, dict)
+        or data.get("topic_id") != topic_id
+        or data.get("unit_id") != unit_id
+        or not data.get("associated")
+        or not data.get("is_active")
+    ):
+        raise AppError(
+            ErrorCode.VALIDATION_FAILED,
+            "所选受理单位不接收该主题的咨询，请选择该主题可受理的单位",
+            field_errors={"unit_id": "该单位与所选主题没有启用关联"},
+        )
+
+
 def _student_identity(identity: InternalClient, student_id: int) -> dict | None:
     data = identity.request(
         "GET", f"/internal/users/{student_id}/projection", expected_status=(200, 404)
@@ -1384,6 +1406,7 @@ def create_consultation(
 ) -> dict[str, Any]:
     topic = _topic_or_404(directory, payload.topic_id)
     unit = _unit_or_404(directory, payload.unit_id)
+    _require_topic_unit(directory, topic["topic_id"], unit["unit_id"])
     phone = None
     if payload.phone_included:
         phone = _student_phone(identity, actor.id)

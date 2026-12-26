@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from analytics_service.db import projection
 from analytics_service.projection import refresh_projection
-from conftest import INTERNAL_TOKEN, Platform
+from conftest import INTERNAL_TOKEN, Platform, ensure_topic_unit
 from se_course_common.errors import AppError, ErrorCode
 from test_consultation_api import get, login, post, submitted_id
 
@@ -49,6 +49,7 @@ def test_report_tracks_real_changes(platform: Platform, admin: str) -> None:
     staff = login(platform, "staff01")
     unit = get(platform, staff, "/api/v1/auth/me").json()["unit_id"]
     topic = get(platform, admin, "/api/v1/topics").json()["items"][0]["id"]
+    ensure_topic_unit(platform, admin, topic_id=topic, unit_id=unit)
     today = datetime.now(timezone(timedelta(hours=8))).date()
     path = f"{REPORT}?from={today}&to={today + timedelta(days=1)}"
     before = get(platform, admin, path).json()

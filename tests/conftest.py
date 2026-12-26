@@ -78,6 +78,28 @@ SERVICES: tuple[tuple[str, str, str, str], ...] = (
 DOMAINS = tuple(name for name, _, _, _ in SERVICES)
 
 
+def ensure_topic_unit(
+    platform: "Platform", admin_token: str, *, topic_id: int, unit_id: int
+) -> None:
+    """测试夹具：确保主题与单位存在启用中的受理关联（幂等，已启用时接受 409）。"""
+
+    import httpx
+
+    response = httpx.put(
+        f"{platform.gateway_url}/api/v1/topic-units",
+        headers={
+            "Authorization": f"Bearer {admin_token}",
+            "Content-Type": "application/json",
+        },
+        json={
+            "topic_id": topic_id,
+            "unit_id": unit_id,
+            "is_active": True,
+            "reason": "集成测试启用主题—单位受理关联",
+        },
+        timeout=15,
+    )
+    assert response.status_code in (200, 409), response.text
 
 
 @dataclass

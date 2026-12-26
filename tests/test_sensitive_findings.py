@@ -5,7 +5,7 @@ import uuid
 import httpx
 import pytest
 
-from conftest import Platform
+from conftest import Platform, ensure_topic_unit
 
 STAFF_PASSWORD = "it-sensitive-staff-password-123"
 PHONE = "13912345678"
@@ -77,6 +77,7 @@ def staff_context(platform: Platform, admin: str) -> tuple[str, dict]:
         },
     )
     assert created.status_code == 201, created.text
+    ensure_topic_unit(platform, admin, topic_id=topic["id"], unit_id=unit["id"])
     staff = login(platform, username, STAFF_PASSWORD)
     return staff, {"unit_id": unit["id"], "topic_id": topic["id"]}
 

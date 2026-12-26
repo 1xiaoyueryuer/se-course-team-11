@@ -80,6 +80,7 @@ export interface Unit {
   sort_order: number
   is_active: boolean
   source: 'admin' | 'simulation_snapshot'
+  row_version: number
 }
 
 export interface Topic {
@@ -89,6 +90,7 @@ export interface Topic {
   description: string | null
   sort_order: number
   is_active: boolean
+  row_version: number
 }
 
 export interface TopicUnit {

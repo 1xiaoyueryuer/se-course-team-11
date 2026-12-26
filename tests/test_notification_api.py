@@ -16,7 +16,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.orm import sessionmaker
 
-from conftest import Platform
+from conftest import Platform, ensure_topic_unit
 from notification_service.worker import run_cycle
 from se_course_common.errors import AppError, ErrorCode
 
@@ -86,7 +86,11 @@ def context(platform: Platform, admin: str) -> dict[str, int]:
     assert units.status_code == 200 and topics.status_code == 200
     active_units = [row for row in units.json()["items"] if row["is_active"]]
     assert active_units and topics.json()["items"]
-    return {"unit_id": int(active_units[0]["id"]), "topic_id": int(topics.json()["items"][0]["id"])}
+    context = {"unit_id": int(active_units[0]["id"]), "topic_id": int(topics.json()["items"][0]["id"])}
+    ensure_topic_unit(
+        platform, admin, topic_id=context["topic_id"], unit_id=context["unit_id"]
+    )
+    return context
 
 
 def _create_account(

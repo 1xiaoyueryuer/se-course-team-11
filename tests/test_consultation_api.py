@@ -58,11 +58,17 @@ def patch(platform: Platform, token: str, path: str, payload: dict) -> httpx.Res
     )
 
 
-def upload_image(platform: Platform, token: str, *, content_type: str = "image/png") -> httpx.Response:
+def upload_image(
+    platform: Platform,
+    token: str,
+    *,
+    content_type: str = "image/png",
+    content: bytes | None = None,
+) -> httpx.Response:
     return httpx.post(
         f"{platform.gateway_url}/api/v1/images",
         headers={"Authorization": f"Bearer {token}"},
-        files={"file": ("shot.png", PNG, content_type)},
+        files={"file": ("shot.png", content if content is not None else PNG, content_type)},
         timeout=15,
     )
 
@@ -305,6 +311,15 @@ def test_submit_rejects_invalid_fields_and_foreign_images(
     assert unsupported_image.status_code == 415
 
     assert submit(platform, student_one, directory_context, type="unknown").status_code == 422
+
+
+def test_upload_rejects_image_over_one_megabyte(platform: Platform, student_one: str) -> None:
+    """FR-04：服务端按压缩后 1MB 硬上限兜底，拒绝未压缩的超限原图。"""
+
+    oversized = PNG + b"x" * (1024 * 1024)
+    response = upload_image(platform, student_one, content=oversized)
+    assert response.status_code == 413, response.text
+    assert "1 MB" in response.json()["message"]
 
 
 def test_other_student_cannot_see_or_change(

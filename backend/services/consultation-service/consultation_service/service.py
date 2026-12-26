@@ -510,7 +510,7 @@ def store_upload(
     if len(content) > settings.max_image_bytes:
         raise AppError(
             ErrorCode.PAYLOAD_TOO_LARGE,
-            f"单张图片不能超过 {settings.max_image_bytes // 1024 // 1024} MB",
+            f"单张图片不能超过 {settings.max_image_bytes // 1024 // 1024} MB（原图过大请先压缩）",
         )
     key = storage.new_key(content_type)
     storage.save_image(key, content)

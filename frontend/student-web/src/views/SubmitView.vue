@@ -8,6 +8,7 @@ import { createConsultation, uploadImage } from '@/api/consultation'
 import { fetchTopics, fetchUnits } from '@/api/directory'
 import { useAuthStore } from '@/stores/auth'
 import type { ConsultationType, Topic, Unit, Visibility } from '@/types/api'
+import { compressImage, ImageCompressError } from '@/utils/image'
 
 const router = useRouter()
 const route = useRoute()
@@ -67,21 +68,23 @@ async function handleUpload(file: File): Promise<void> {
       ElMessage.error('仅支持 JPG／PNG 图片')
       return
     }
-    if (file.size > 2 * 1024 * 1024) {
-      ElMessage.error('图片不能超过 2MB')
-      return
-    }
     if (imageIds.value.length >= 3) {
       ElMessage.error('最多上传 3 张图片')
       return
     }
-    const result = await uploadImage(file)
+    const { file: ready, compressed } = await compressImage(file)
+    if (compressed) {
+      ElMessage.info(`原图过大，已自动压缩至 ${(ready.size / 1024).toFixed(0)} KB`)
+    }
+    const result = await uploadImage(ready)
     imageIds.value.push(result.image_id)
     if (result.url) {
       imageUrls.value.push(result.url)
     }
   } catch (error) {
-    ElMessage.error(toApiError(error).message)
+    ElMessage.error(
+      error instanceof ImageCompressError ? error.message : toApiError(error).message,
+    )
   } finally {
     uploading.value = false
   }
@@ -193,7 +196,10 @@ async function submit(): Promise<void> {
         <div class="muted">已输入 {{ contentLength }} 字</div>
       </el-form-item>
 
-      <el-form-item label="图片（最多 3 张，JPG／PNG，≤2MB）" :error="fieldErrors.image_ids">
+      <el-form-item
+        label="图片（最多 3 张，JPG／PNG，过大自动压缩至 ≤1MB）"
+        :error="fieldErrors.image_ids"
+      >
         <div class="image-row">
           <div v-for="(url, index) in imageUrls" :key="index" class="image-item">
             <img v-if="url" :src="url" alt="附件" class="thumb" />

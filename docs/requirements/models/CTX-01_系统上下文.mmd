@@ -5,6 +5,7 @@ flowchart LR
 
     subgraph SYS["校园事务咨询与智能问答系统（课程模拟）"]
         direction TB
+        F0["auth-web 统一登录入口<br/>按角色交接跳转"]
         F1["学生端 Web<br/>Vue 3"]
         F2["部门 / 学院端 Web<br/>Vue 3"]
         F3["学校管理员端 Web<br/>Vue 3"]
@@ -16,6 +17,7 @@ flowchart LR
         ANA["统计服务"]
         AI["智能问答服务"]
         DB[("PostgreSQL<br/>同一实例 · 按服务 schema 隔离")]
+        F0 --> GW
         F1 --> GW
         F2 --> GW
         F3 --> GW
@@ -33,11 +35,16 @@ flowchart LR
         AI --> DB
         CON -. 领域事件 / 内部接口 .-> NOTI
         CON -. 只读统计投影 .-> ANA
+        CON -. 公开版本变更 .-> NOTI
+        NOTI -. 索引同步 .-> AI
     end
 
     S -->|提交 / 修改 / 取消 / 追加 / 评价 / 整改 / 提问| F1
     U -->|认领 / 分派 / 进展 / 答复 / 联系记录| F2
     A -->|基础数据 / 分派 / 审批 / 隐私处理 / 统计| F3
+    S -->|统一登录| F0
+    U -->|统一登录| F0
+    A -->|统一登录| F0
     F1 -->|浏览公开咨询 / 查看本人进度| S
     F2 -->|单位办理结果 / 提醒| U
     F3 -->|管理结果 / 全校统计 / 督办| A

@@ -440,11 +440,21 @@ def test_unclaimed_record_can_be_edited_and_cancelled(
         platform,
         student_one,
         f"/api/v1/consultations/{consultation_id}",
-        {"content": "补充说明：问题从周一早上开始出现。", "visibility": "public"},
+        {"content": "补充说明：问题从周一早上开始出现。"},
     )
     assert changed.status_code == 200, changed.text
     assert changed.json()["content"].startswith("补充说明")
-    assert changed.json()["visibility"] == "public"
+    assert changed.json()["visibility"] == "restricted"
+    # FR-05/BR-06：提交后学生不能自行改变公开范围，二次确认只在提交时生效。
+    assert (
+        patch(
+            platform,
+            student_one,
+            f"/api/v1/consultations/{consultation_id}",
+            {"content": "尝试变更公开范围。", "visibility": "public"},
+        ).status_code
+        == 422
+    )
 
     appended = post(
         platform,

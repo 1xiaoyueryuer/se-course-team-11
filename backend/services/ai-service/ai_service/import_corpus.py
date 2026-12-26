@@ -335,9 +335,10 @@ def _upsert_knowledge_document(db: Session, qa: ImportedQa) -> int:
     """从 ImportedQa 生成/更新一条 knowledge_documents 记录（conversation 类型）。"""
 
     from ai_service.models import KnowledgeDocument
+    from ai_service.service import mask_sensitive_text
 
     # 构建索引文本：提问 + 追问（纳入索引，用户 2026-12-24 确认）+ 全部公开答复
-    question_text = qa.question
+    question_text = mask_sensitive_text(qa.question)
     reply_nodes = [e for e in qa.events if e.status_code == "replied" and e.content]
     followup_nodes = [e for e in qa.events if e.status_code == "followup" and e.content]
 
@@ -346,14 +347,14 @@ def _upsert_knowledge_document(db: Session, qa: ImportedQa) -> int:
         prefix = f"【答复】"
         if r.occurred_at:
             prefix += f" [{r.occurred_at.strftime('%Y-%m-%d')}]"
-        reply_text_parts.append(f"{prefix}\n{r.content}")
+        reply_text_parts.append(f"{prefix}\n{mask_sensitive_text(r.content)}")
 
     followup_text_parts: list[str] = []
     for f in followup_nodes:
         prefix = f"【追问】"
         if f.occurred_at:
             prefix += f" [{f.occurred_at.strftime('%Y-%m-%d')}]"
-        followup_text_parts.append(f"{prefix}\n{f.content}")
+        followup_text_parts.append(f"{prefix}\n{mask_sensitive_text(f.content)}")
 
     index_text = "\n\n".join(
         [question_text] + followup_text_parts + reply_text_parts
@@ -363,7 +364,8 @@ def _upsert_knowledge_document(db: Session, qa: ImportedQa) -> int:
 
     last_published = None
     if reply_nodes:
-        last_published = max(r.occurred_at for r in reply_nodes if r.occurred_at)
+        timestamps = [r.occurred_at for r in reply_nodes if r.occurred_at]
+        last_published = max(timestamps) if timestamps else None
 
     # 幂等 upsert：已存在同 consultation_id 的 imported_snapshot → 更新
     existing = db.scalars(
@@ -375,8 +377,8 @@ def _upsert_knowledge_document(db: Session, qa: ImportedQa) -> int:
 
     if existing is not None:
         existing.question_text = question_text
-        existing.reply_text = "\n\n".join(r.content or "" for r in reply_nodes)
-        existing.followup_text = "\n\n".join(f.content or "" for f in followup_nodes)
+        existing.reply_text = "\n\n".join(mask_sensitive_text(r.content) for r in reply_nodes)
+        existing.followup_text = "\n\n".join(mask_sensitive_text(f.content) for f in followup_nodes)
         existing.index_text = index_text
         existing.title = title
         existing.published_at = last_published or qa.answered_at
@@ -394,8 +396,8 @@ def _upsert_knowledge_document(db: Session, qa: ImportedQa) -> int:
         unit_name=qa.unit_name,
         title=title,
         question_text=question_text,
-        reply_text="\n\n".join(r.content or "" for r in reply_nodes),
-        followup_text="\n\n".join(f.content or "" for f in followup_nodes),
+        reply_text="\n\n".join(mask_sensitive_text(r.content) for r in reply_nodes),
+        followup_text="\n\n".join(mask_sensitive_text(f.content) for f in followup_nodes),
         index_text=index_text,
         asked_at=qa.asked_at,
         published_at=last_published or qa.answered_at,

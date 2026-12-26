@@ -157,6 +157,83 @@ def _is_public(consultation: models.Consultation) -> bool:
     return consultation.status == CLOSED and consultation.visibility == "public"
 
 
+def _public_rectification_texts(session: Session, consultation_id: int) -> list[str]:
+    """已办结公开咨询中允许进入公开详情与 AI 语料的整改说明。"""
+
+    rows = session.scalars(
+        select(models.TimelineEvent)
+        .where(
+            models.TimelineEvent.consultation_id == consultation_id,
+            models.TimelineEvent.event_type == "rectification",
+            models.TimelineEvent.visibility == "public",
+            models.TimelineEvent.public_body.is_not(None),
+        )
+        .order_by(models.TimelineEvent.id)
+    )
+    return [row.public_body for row in rows if row.public_body]
+
+
+def _public_reply_text(session: Session, consultation: models.Consultation) -> str:
+    """公开答复＋公开整改说明，供公开投影与 AI 索引使用。"""
+
+    parts = [consultation.final_reply or ""]
+    parts.extend(_public_rectification_texts(session, consultation.id))
+    return "\n\n".join(p for p in parts if p)
+
+
+def _publication_changed(
+    session: Session,
+    consultation: models.Consultation,
+    *,
+    payload: dict[str, Any] | None = None,
+) -> None:
+    """统一发出公开版本变更事件；AI 索引消费者据此 upsert 或失效。"""
+
+    # 会话 autoflush=False：先落盘刚写入的事件／整改，投影才能读到最新公开文本。
+    session.flush()
+    public = _is_public(consultation)
+    _outbox(
+        session,
+        event_type="consultation.publication.changed.v1",
+        consultation=consultation,
+        payload={
+            "action": "upsert" if public else "invalidate",
+            "public_question": consultation.public_content if public else "",
+            "public_reply": _public_reply_text(session, consultation) if public else "",
+            "unit_name": consultation.unit_name,
+            "indexed_at": _iso(_now()),
+            **(payload or {}),
+        },
+    )
+
+
+def _privacy_notification(
+    session: Session,
+    consultation: models.Consultation,
+    *,
+    reason: str,
+    decision: str,
+    finding_id: int | None = None,
+) -> None:
+    """管理员确认遮挡／转受限后，至少通知提问人审批结果与原因。"""
+
+    _outbox(
+        session,
+        event_type="consultation.privacy_decided.v1",
+        consultation=consultation,
+        payload={
+            # 与人工隐私申请的 request_id（整数）区分命名空间，避免通知去重键冲突。
+            "request_id": f"public-privacy-{finding_id or 'x'}-{consultation.row_version}",
+            "request_type": "redact" if decision != "restrict" else "restrict",
+            "decision_status": "approved" if decision != "ignore" else "rejected",
+            "requester_id": consultation.student_id,
+            "requester_role": "student",
+            "decision": decision,
+            "reason": reason,
+        },
+    )
+
+
 # ---------------------------------------------------------------- 敏感信息自动识别（FR-21 前半）
 
 
@@ -557,6 +634,19 @@ def _resolve_supervisions(
 # ---------------------------------------------------------------- 附件
 
 
+def _verify_image_bytes(content: bytes, content_type: str) -> None:
+    """校验实际文件头与声明类型一致（QN-05，防止伪造 MIME 上传任意内容）。"""
+
+    if content_type == "image/png":
+        valid = content.startswith(b"\x89PNG\r\n\x1a\n")
+    elif content_type == "image/jpeg":
+        valid = content.startswith(b"\xff\xd8\xff")
+    else:
+        valid = False
+    if not valid:
+        raise AppError(ErrorCode.UNSUPPORTED_MEDIA_TYPE, "图片内容与声明格式不一致")
+
+
 def store_upload(
     *,
     session: Session,
@@ -575,6 +665,7 @@ def store_upload(
             ErrorCode.PAYLOAD_TOO_LARGE,
             f"单张图片不能超过 {settings.max_image_bytes // 1024 // 1024} MB（原图过大请先压缩）",
         )
+    _verify_image_bytes(content, content_type)
     key = storage.new_key(content_type)
     storage.save_image(key, content)
     attachment = models.Attachment(
@@ -637,6 +728,7 @@ def _attach_images(
     for index, row in enumerate(rows):
         row.consultation_id = consultation.id
         row.sort_order = index
+        row.removed_at = None
     session.flush()
     return rows
 
@@ -651,7 +743,7 @@ def _replace_images(
     keep = set(image_ids)
     for row in _attachments(session, consultation.id):
         if row.id not in keep:
-            row.consultation_id = None
+            row.removed_at = _now()
     _attach_images(
         session,
         consultation=consultation,
@@ -664,7 +756,10 @@ def _attachments(session: Session, consultation_id: int) -> list[models.Attachme
     return list(
         session.scalars(
             select(models.Attachment)
-            .where(models.Attachment.consultation_id == consultation_id)
+            .where(
+                models.Attachment.consultation_id == consultation_id,
+                models.Attachment.removed_at.is_(None),
+            )
             .order_by(models.Attachment.sort_order, models.Attachment.id)
         )
     )
@@ -860,6 +955,7 @@ def redact_image(
             ErrorCode.PAYLOAD_TOO_LARGE,
             f"单张图片不能超过 {settings.max_image_bytes // 1024 // 1024} MB",
         )
+    _verify_image_bytes(content, content_type)
     consultation = _consultation_or_404(session, consultation_id, for_update=True)
     if not _is_public(consultation):
         raise AppError(ErrorCode.CONFLICT, "只有已办结且公开的咨询可以处理公开图片")
@@ -898,11 +994,15 @@ def redact_image(
             "after_value": {"public_storage_key": public_key},
         },
     )
-    _outbox(
+    _publication_changed(
+        session, consultation, payload={"action": "replaced", "image_id": attachment.id}
+    )
+    _privacy_notification(
         session,
-        event_type="consultation.publication.changed.v1",
-        consultation=consultation,
-        payload={"action": "replaced", "image_id": attachment.id},
+        consultation,
+        reason=reason,
+        decision="redact_image",
+        finding_id=attachment.id,
     )
     session.flush()
     return {
@@ -990,7 +1090,11 @@ def _events(
                 }
             )
             continue
-        text = row.public_body or STUDENT_EVENT_TEXT.get(row.event_type)
+        if row.visibility == "internal" and row.event_type in ("message", "rectification"):
+            # 内部事件的用户本人时间线始终显示原始自用文本，不受管理员公开版本打码影响。
+            text = row.body or STUDENT_EVENT_TEXT.get(row.event_type)
+        else:
+            text = row.public_body or STUDENT_EVENT_TEXT.get(row.event_type)
         if not text:
             continue
         items.append(
@@ -1114,7 +1218,9 @@ def detail_view(
         data["phone"] = consultation.phone_snapshot
         data["student_id"] = consultation.student_id
         return data
-    data["student_id"] = consultation.student_id
+    if viewer == "admin" or consultation.identity_visible_to_unit:
+        # 对部门匿名时连内部数字用户 ID 也不向经办单位暴露。
+        data["student_id"] = consultation.student_id
     data["phone"] = None
     if viewer == "admin":
         data["phone"] = consultation.phone_snapshot
@@ -1150,7 +1256,8 @@ def public_view(
             "created_at": row["created_at"],
         }
         for row in _events(session, consultation.id, include_internal=True)
-        if row["visibility"] == "public" and row["public_body"]
+        if row["public_body"]
+        and (row["visibility"] == "public" or row["event_type"] == "rectification")
     ]
     attachments = _attachments(session, consultation.id)
     # 仅当学生在提交时主动选择实名显示姓名时，取身份投影的 display_name；
@@ -1169,6 +1276,7 @@ def public_view(
         "author_name": author_name,
         "question": consultation.public_content,
         "answer": consultation.final_reply,
+        "rectifications": _public_rectification_texts(session, consultation.id),
         "closed_at": _iso(consultation.closed_at),
         "created_at": _iso(consultation.created_at),
         "redacted": consultation.redacted_at is not None
@@ -1194,6 +1302,7 @@ def public_projection(session: Session, consultation_id: int) -> dict[str, Any]:
         "unit_name": consultation.unit_name,
         "question": consultation.public_content,
         "answer": consultation.final_reply,
+        "rectifications": _public_rectification_texts(session, consultation.id),
         "closed_at": _iso(consultation.closed_at),
         "row_version": consultation.row_version,
     }
@@ -1219,6 +1328,7 @@ def list_public_projections(session: Session, *, limit: int = 50) -> list[dict[s
             "unit_name": row.unit_name,
             "question": row.public_content,
             "answer": row.final_reply,
+            "rectifications": _public_rectification_texts(session, row.id),
             "closed_at": _iso(row.closed_at),
             "row_version": row.row_version,
         }
@@ -1507,6 +1617,9 @@ def update_consultation(
     if consultation.status != PENDING or consultation.claimed_by is not None:
         raise AppError(ErrorCode.CONFLICT, "已被受理或已结束的咨询不能修改原文")
     _check_expected(consultation, payload.expected_version)
+    before_content = consultation.content
+    before_public_content = consultation.public_content
+    before_images = [row.id for row in _attachments(session, consultation.id)]
     if payload.phone_included is not None:
         if payload.phone_included and not consultation.phone_snapshot:
             phone = _student_phone(identity, actor.id)
@@ -1522,8 +1635,6 @@ def update_consultation(
         consultation.phone_included = payload.phone_included
     if payload.content is not None:
         _set_public_content(consultation, payload.content)
-    if payload.visibility is not None:
-        consultation.visibility = payload.visibility
     if payload.identity_visible_to_unit is not None:
         consultation.identity_visible_to_unit = payload.identity_visible_to_unit
     if (
@@ -1552,7 +1663,14 @@ def update_consultation(
         actor=actor,
         body=payload.content,
         reason=payload.reason,
-        payload={"visibility": consultation.visibility},
+        payload={
+            "before_value": {"content": before_content, "public_content": before_public_content, "image_ids": before_images},
+            "after_value": {
+                "content": consultation.content,
+                "public_content": consultation.public_content,
+                "image_ids": [row.id for row in _attachments(session, consultation.id)],
+            },
+        },
     )
     if payload.content is not None:
         _scan_public_text(
@@ -1613,15 +1731,7 @@ def add_message(
         event_type="message",
         actor=actor,
         body=payload.content,
-        public_body=payload.content,
-    )
-    session.flush()
-    _scan_public_text(
-        session,
-        consultation,
-        source_type="timeline_event",
-        source_id=event.id,
-        text=payload.content,
+        public_body=None,
     )
     session.flush()
     return detail_view(session, consultation, viewer="owner", actor=actor, identity=identity)
@@ -1904,7 +2014,11 @@ def claim(
         event_type="claimed",
         actor=actor,
         public_body="咨询已被受理，进入办理中",
-        payload={"claimed_by": actor.id},
+        payload={
+            "claimed_by": actor.id,
+            "before_value": {"status": PENDING, "claimed_by": None},
+            "after_value": {"status": consultation.status, "claimed_by": actor.id},
+        },
     )
     _outbox(session, event_type="consultation.assigned_or_claimed.v1", consultation=consultation)
     session.flush()
@@ -1938,6 +2052,7 @@ def transfer(
     if actor.role == "staff" and target.get("unit_id") != consultation.unit_id:
         raise AppError(ErrorCode.VALIDATION_FAILED, "只能转给本单位其他经办人")
     previous = consultation.claimed_by
+    previous_unit_id = consultation.unit_id
     if target.get("unit_id") != consultation.unit_id:
         consultation.unit_id = int(target["unit_id"])
         consultation.unit_name = target.get("unit_name") or consultation.unit_name
@@ -1945,7 +2060,7 @@ def transfer(
     consultation.claimed_at = _now()
     # 转办换了当前经办人，阶段时限从新经办人接手时重新起算。
     _start_stage(consultation, directory, at=consultation.claimed_at)
-    if consultation.status == SUPERVISING:
+    if consultation.status in (PENDING, SUPERVISING):
         # 新阶段重新开始办理，不再停留在上一阶段的督办中。
         consultation.status = PROCESSING
         _resolve_supervisions(session, consultation.id, at=consultation.claimed_at)
@@ -1957,7 +2072,12 @@ def transfer(
         actor=actor,
         reason=payload.reason,
         public_body="经办人已变更",
-        payload={"from": previous, "to": payload.target_user_id},
+        payload={
+            "from": previous,
+            "to": payload.target_user_id,
+            "before_value": {"claimed_by": previous, "unit_id": previous_unit_id},
+            "after_value": {"claimed_by": payload.target_user_id, "unit_id": consultation.unit_id},
+        },
     )
     _outbox(session, event_type="consultation.assigned_or_claimed.v1", consultation=consultation)
     session.flush()
@@ -1979,6 +2099,7 @@ def supplement_request(
         actor=actor,
         body=payload.content,
         public_body=payload.content,
+        payload={"before_value": {"status": consultation.status}, "after_value": {"status": consultation.status}},
     )
     session.flush()
     return {"consultation_id": consultation.id, "row_version": consultation.row_version}
@@ -2067,12 +2188,7 @@ def final_reply(
     )
     _outbox(session, event_type="consultation.replied.v1", consultation=consultation)
     if consultation.visibility == "public":
-        _outbox(
-            session,
-            event_type="consultation.publication.changed.v1",
-            consultation=consultation,
-            payload={"action": "published"},
-        )
+        _publication_changed(session, consultation, payload={"action": "published"})
     session.flush()
     _scan_public_text(
         session,
@@ -2114,12 +2230,7 @@ def withdraw_reply(
         public_body="最终答复已撤回，重新办理中",
         payload={"withdrawn_reply": previous},
     )
-    _outbox(
-        session,
-        event_type="consultation.publication.changed.v1",
-        consultation=consultation,
-        payload={"action": "retracted"},
-    )
+    _publication_changed(session, consultation, payload={"action": "retracted"})
     _supersede_consultation_findings(
         session,
         consultation.id,
@@ -2304,25 +2415,32 @@ def add_rectification(
         consultation.closed_at = None
         _start_stage(consultation, directory, at=now)
     _bump(consultation)
+    # 整改说明属于公开咨询的公开内容：公开范围（visibility）为 public 时进入公开版本，
+    # 即使学生反馈未解决会暂时回到处理中，再次办结后仍应出现在公开详情与 AI 语料。
+    rectification_public = consultation.visibility == "public"
     event = _event(
         session,
         consultation=consultation,
         event_type="rectification",
         actor=actor,
         body=payload.description,
-        public_body=payload.description,
+        public_body=payload.description if rectification_public else None,
+        visibility="public" if rectification_public else "internal",
         payload={"round": rectification.round, "initiator": initiator},
     )
     _outbox(session, event_type="consultation.progress_changed.v1", consultation=consultation)
+    if _is_public(consultation):
+        _publication_changed(session, consultation, payload={"action": "rectification"})
     session.flush()
-    _scan_public_text(
-        session,
-        consultation,
-        source_type="timeline_event",
-        source_id=event.id,
-        text=payload.description,
-    )
-    session.flush()
+    if rectification_public:
+        _scan_public_text(
+            session,
+            consultation,
+            source_type="timeline_event",
+            source_id=event.id,
+            text=payload.description,
+        )
+        session.flush()
     return {
         "consultation_id": consultation.id,
         "rectification_id": rectification.id,
@@ -2337,8 +2455,8 @@ def confirm_resolved(
     consultation = _load_for_actor(session, consultation_id, actor, for_update=True)
     if actor.role != "student" or consultation.student_id != actor.id:
         raise AppError(ErrorCode.FORBIDDEN_ROLE, "只有提问学生可以确认已解决")
-    if consultation.status == CANCELLED:
-        raise AppError(ErrorCode.CONFLICT, "已取消的咨询不能确认解决")
+    if consultation.status != CLOSED or not consultation.final_reply:
+        raise AppError(ErrorCode.CONFLICT, "只有已办结且有最终答复的咨询可以确认解决")
     _check_expected(consultation, payload.expected_version)
     latest = session.scalars(
         select(models.Rectification)
@@ -2347,6 +2465,9 @@ def confirm_resolved(
     ).first()
     if latest is not None and latest.initiator == "student" and latest.resolution is None:
         raise AppError(ErrorCode.CONFLICT, "办理单位尚未答复整改，不能确认已解决")
+    if latest is not None and latest.resolution is None:
+        latest.resolution = "学生确认已解决"
+        latest.resolved_at = _now()
     consultation.status = CLOSED
     consultation.closed_at = _now()
     _resolve_supervisions(session, consultation.id, at=consultation.closed_at)
@@ -2380,6 +2501,7 @@ def close_consultation(
     ).first()
     if latest is not None and latest.initiator == "student" and latest.resolution is None:
         raise AppError(ErrorCode.CONFLICT, "学生反馈未解决，暂不能关闭")
+    previous_status = consultation.status
     consultation.status = CLOSED
     consultation.closed_at = consultation.closed_at or _now()
     _resolve_supervisions(session, consultation.id, at=_now())
@@ -2391,6 +2513,10 @@ def close_consultation(
         actor=actor,
         body=payload.note,
         public_body=payload.note or "部门已关闭该咨询",
+        payload={
+            "before_value": {"status": previous_status},
+            "after_value": {"status": consultation.status},
+        },
     )
     _outbox(session, event_type="consultation.closed.v1", consultation=consultation)
     session.flush()
@@ -2450,6 +2576,7 @@ def assign(
     _check_expected(consultation, payload.expected_version)
     target = _target_staff(identity, payload.target_user_id)
     previous = consultation.claimed_by
+    previous_status = consultation.status
     consultation.unit_id = int(target["unit_id"])
     consultation.unit_name = target.get("unit_name") or consultation.unit_name
     consultation.claimed_by = payload.target_user_id
@@ -2465,7 +2592,13 @@ def assign(
         actor=actor,
         reason=payload.reason,
         public_body="咨询已分派给办理单位" if not reassign else "咨询已改派",
-        payload={"from": previous, "to": payload.target_user_id, "unit_id": consultation.unit_id},
+        payload={
+            "from": previous,
+            "to": payload.target_user_id,
+            "unit_id": consultation.unit_id,
+            "before_value": {"claimed_by": previous, "status": previous_status},
+            "after_value": {"claimed_by": payload.target_user_id, "status": consultation.status},
+        },
     )
     _outbox(session, event_type="consultation.assigned_or_claimed.v1", consultation=consultation)
     session.flush()
@@ -2485,6 +2618,9 @@ def direct_update(
     if consultation.status != PENDING or consultation.claimed_by is not None:
         raise AppError(ErrorCode.CONFLICT, "仅未被认领的待受理咨询可由管理员直接更新")
     _check_expected(consultation, payload.expected_version)
+    before_content = consultation.content
+    before_public_content = consultation.public_content
+    before_visibility = consultation.visibility
     if payload.content is not None:
         _set_public_content(consultation, payload.content)
     if payload.visibility is not None:
@@ -2501,7 +2637,15 @@ def direct_update(
         actor=actor,
         body=payload.content,
         reason=payload.reason,
-        payload={"by": "admin"},
+        payload={
+            "by": "admin",
+            "before_value": {"content": before_content, "public_content": before_public_content, "visibility": before_visibility},
+            "after_value": {
+                "content": consultation.content,
+                "public_content": consultation.public_content,
+                "visibility": consultation.visibility,
+            },
+        },
     )
     if payload.content is not None:
         _scan_public_text(
@@ -2521,9 +2665,10 @@ def direct_close(
     consultation = _consultation_or_404(session, consultation_id, for_update=True)
     if actor.role != "admin":
         raise AppError(ErrorCode.FORBIDDEN_ROLE, "只有学校管理员可以直接关闭咨询")
-    if consultation.status in (CLOSED, CANCELLED):
-        raise AppError(ErrorCode.CONFLICT, "该咨询已结束")
+    if consultation.status != PENDING or consultation.claimed_by is not None:
+        raise AppError(ErrorCode.CONFLICT, "管理员只能直接关闭未认领的待受理咨询")
     _check_expected(consultation, payload.expected_version)
+    before_status = consultation.status
     consultation.status = CLOSED
     consultation.closed_at = _now()
     _resolve_supervisions(session, consultation.id, at=consultation.closed_at)
@@ -2536,8 +2681,13 @@ def direct_close(
         body=payload.note,
         reason=payload.reason,
         public_body=payload.note or "咨询已由学校管理员关闭",
+        payload={
+            "before_value": {"status": before_status, "claimed_by": None},
+            "after_value": {"status": consultation.status, "claimed_by": None},
+        },
     )
     _outbox(session, event_type="consultation.closed.v1", consultation=consultation)
+    _publication_changed(session, consultation, payload={"action": "published"})
     session.flush()
     return {"consultation_id": consultation.id, "status": consultation.status}
 
@@ -2548,9 +2698,10 @@ def void_consultation(
     consultation = _consultation_or_404(session, consultation_id, for_update=True)
     if actor.role != "admin":
         raise AppError(ErrorCode.FORBIDDEN_ROLE, "只有学校管理员可以作废咨询")
-    if consultation.status == CANCELLED:
-        raise AppError(ErrorCode.CONFLICT, "该咨询已取消或作废")
+    if consultation.status not in (PENDING, PROCESSING, SUPERVISING):
+        raise AppError(ErrorCode.CONFLICT, "只有待受理或办理中的咨询可以作废")
     _check_expected(consultation, payload.expected_version)
+    before_status = consultation.status
     consultation.status = CANCELLED
     consultation.cancelled_at = _now()
     _resolve_supervisions(session, consultation.id, at=consultation.cancelled_at)
@@ -2562,13 +2713,12 @@ def void_consultation(
         actor=actor,
         reason=payload.reason,
         public_body="该咨询已作废",
+        payload={
+            "before_value": {"status": before_status},
+            "after_value": {"status": consultation.status},
+        },
     )
-    _outbox(
-        session,
-        event_type="consultation.publication.changed.v1",
-        consultation=consultation,
-        payload={"action": "retracted"},
-    )
+    _publication_changed(session, consultation, payload={"action": "retracted"})
     session.flush()
     return {"consultation_id": consultation.id, "status": consultation.status}
 
@@ -2668,7 +2818,12 @@ def decide_nomination(
         event_type="faq_marking_decided",
         actor=actor,
         reason=payload.decision_reason,
-        payload={"nomination_id": nomination.id, "status": payload.status},
+        payload={
+            "nomination_id": nomination.id,
+            "status": payload.status,
+            "before_value": {"status": "pending"},
+            "after_value": {"status": payload.status},
+        },
     )
     session.flush()
     return _nomination_view(nomination)
@@ -2963,6 +3118,7 @@ def decide_privacy_request(
         raise AppError(ErrorCode.CONFLICT, "该申请已处理")
     consultation = _consultation_or_404(session, request.consultation_id, for_update=True)
     action = "none"
+    before_visibility = consultation.visibility
     event_payload: dict[str, Any] = {
         "request_id": request.id,
         "request_type": request.request_type,
@@ -3013,6 +3169,8 @@ def decide_privacy_request(
                 "final_reply": redaction["final_reply_after"],
             }
         else:
+            event_payload["before_value"] = {"visibility": before_visibility}
+            event_payload["after_value"] = {"visibility": "restricted"}
             consultation.visibility = "restricted"
             action = "retracted"
             _supersede_consultation_findings(
@@ -3021,6 +3179,9 @@ def decide_privacy_request(
                 reason="已通过人工隐私申请转为受限可见，自动提示失效",
             )
         _bump(consultation)
+    else:
+        event_payload["before_value"] = {"status": "pending"}
+        event_payload["after_value"] = {"status": payload.status}
     request.status = payload.status
     request.decided_by = actor.id
     request.decided_at = _now()
@@ -3209,6 +3370,8 @@ def _apply_finding_public_text(
         )
         if event is None:
             raise AppError(ErrorCode.CONFLICT, "提示对应的公开内容已不存在")
+        if event.visibility != "public":
+            raise AppError(ErrorCode.CONFLICT, "提示对应的内容不是公开版本，不能打码")
         before = event.public_body or ""
         event.public_body = new_text
         consultation.redacted_at = _now()
@@ -3288,10 +3451,9 @@ def redact_sensitive_finding(
             "after_value": {"public_text": payload.redacted_content},
         },
     )
-    _outbox(
+    _publication_changed(
         session,
-        event_type="consultation.publication.changed.v1",
-        consultation=consultation,
+        consultation,
         payload={
             "action": "replaced",
             "finding_id": row.id,
@@ -3299,6 +3461,7 @@ def redact_sensitive_finding(
             "source_id": row.source_id,
         },
     )
+    _privacy_notification(session, consultation, reason=payload.reason, decision="redact", finding_id=row.id)
     session.flush()
     return {"finding": _finding_view(session, row), "publication_action": "replaced"}
 
@@ -3343,10 +3506,9 @@ def update_sensitive_finding_public_text(
             "after_value": {"public_text": payload.public_text},
         },
     )
-    _outbox(
+    _publication_changed(
         session,
-        event_type="consultation.publication.changed.v1",
-        consultation=consultation,
+        consultation,
         payload={
             "action": "replaced",
             "finding_id": row.id,
@@ -3354,6 +3516,7 @@ def update_sensitive_finding_public_text(
             "source_id": row.source_id,
         },
     )
+    _privacy_notification(session, consultation, reason=payload.reason, decision="redact", finding_id=row.id)
     session.flush()
     return {"finding": _finding_view(session, row), "publication_action": "replaced"}
 
@@ -3394,11 +3557,11 @@ def restrict_sensitive_finding(
             "after_value": {"visibility": "restricted"},
         },
     )
-    _outbox(
-        session,
-        event_type="consultation.publication.changed.v1",
-        consultation=consultation,
-        payload={"action": "retracted", "finding_id": row.id},
+    _publication_changed(
+        session, consultation, payload={"action": "retracted", "finding_id": row.id}
+    )
+    _privacy_notification(
+        session, consultation, reason=payload.reason, decision="restrict", finding_id=row.id
     )
     session.flush()
     return {"finding": _finding_view(session, row), "publication_action": "retracted"}
@@ -3423,7 +3586,12 @@ def ignore_sensitive_finding(
         event_type="privacy_decided",
         actor=actor,
         reason=payload.reason,
-        payload={"finding_id": row.id, "action": "ignore"},
+        payload={
+            "finding_id": row.id,
+            "action": "ignore",
+            "before_value": {"status": "pending"},
+            "after_value": {"status": "ignored"},
+        },
     )
     session.flush()
     return {"finding": _finding_view(session, row), "publication_action": "none"}

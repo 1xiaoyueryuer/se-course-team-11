@@ -22,6 +22,11 @@ class Settings(CommonSettings):
         validation_alias="IDENTITY_BASE_URL",
         description="identity 内部接口地址（读取启用管理员收件人）",
     )
+    ai_base_url: str = Field(
+        default="http://127.0.0.1:8006",
+        validation_alias="AI_BASE_URL",
+        description="ai 内部接口地址（同步公开版本变更到检索索引）",
+    )
     worker_enabled: bool = Field(
         default=True,
         validation_alias="NOTIFICATION_WORKER_ENABLED",

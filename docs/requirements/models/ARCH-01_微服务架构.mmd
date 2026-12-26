@@ -1,10 +1,12 @@
 flowchart TB
-    subgraph CLIENT["三套独立前端（Vue 3 + TypeScript）"]
+    subgraph CLIENT["三套独立业务前端（Vue 3 + TypeScript）＋ 统一登录门户"]
+        AUTH["auth-web 统一登录入口<br/>按角色交接跳转对应工作台"]
         S1["学生端<br/>咨询提交 / 我的咨询 / 公开大厅 / AI / 评价"]
         S2["部门 / 学院端<br/>本单位工作台 / 认领 / 进展 / 答复 / 联系记录"]
         S3["学校管理员端<br/>基础数据 / 账号 / 审批 / 隐私处理 / 统计"]
     end
 
+    AUTH --> GW
     S1 --> GW
     S2 --> GW
     S3 --> GW
@@ -30,6 +32,8 @@ flowchart TB
     CON -. 内部 API / 领域事件 .-> NOTI
     CON -. 公开事件 .-> ANA
     CON -. 已办结公开问答投影 .-> AI
+    CON -. 公开版本变更 outbox .-> NOTI
+    NOTI -. 索引 upsert / invalidate .-> AI
     DIR -. 节假日 / 单位信息 .-> NOTI
     IAM -. 用户 / 角色校验 .-> CON
 

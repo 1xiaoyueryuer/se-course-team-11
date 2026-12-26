@@ -29,6 +29,7 @@ CLOSED_EVENT_TYPES = frozenset(
     {"consultation.replied.v1", "consultation.closed.v1"}
 )
 PRIVACY_DECIDED_EVENT = "consultation.privacy_decided.v1"
+PUBLICATION_CHANGED_EVENT = "consultation.publication.changed.v1"
 MAX_ERROR_LENGTH = 1000
 
 
@@ -60,6 +61,32 @@ def _retry_delay(attempts: int, base_seconds: int) -> int:
 
     exponent = max(attempts - 1, 0)
     return min(3600, base_seconds * (2**exponent))
+
+
+def _sync_ai_publication(
+    ai: InternalClient, *, event_id: int, payload: dict[str, Any]
+) -> None:
+    """把咨询公开版本变更同步到 ai-service 检索索引；失败时保留事件待重试。"""
+
+    public = (
+        payload.get("action") in ("published", "replaced", "rectification")
+        and payload.get("status") == "closed"
+        and payload.get("visibility") == "public"
+    )
+    body: dict[str, Any] = {
+        "event_id": f"outbox-{event_id}",
+        "action": "upsert" if public else "invalidate",
+        "consultation_id": str(payload.get("consultation_id") or ""),
+        "version": int(payload.get("row_version") or 1),
+        "unit_name": str(payload.get("unit_name") or ""),
+        "question_text": str(payload.get("public_question") or ""),
+        "reply_text": str(payload.get("public_reply") or ""),
+        "published_at": payload.get("published_at"),
+        "source_url": f"/public/{payload.get('consultation_id')}" if public else "",
+    }
+    if public:
+        body["doc_type"] = "corrected_reply"
+    ai.post_json("/internal/ai/index/publication-changed", body, expected_status=(200,))
 
 
 def _record_scan(
@@ -383,6 +410,7 @@ def _process_outbox(
     consultation: InternalClient,
     at: datetime,
     limit: int,
+    ai: InternalClient | None = None,
 ) -> int:
     data = consultation.get_json(
         "/internal/outbox/events", params={"limit": limit}
@@ -456,6 +484,8 @@ def _process_outbox(
                     ),
                     dedup_key=f"privacy-decided:{request_id}",
                 )
+            elif event_type == PUBLICATION_CHANGED_EVENT and ai is not None:
+                _sync_ai_publication(ai, event_id=event_id, payload=payload)
             session.execute(
                 pg_insert(models.ProcessedEvent)
                 .values(event_id=event_id, event_type=event_type)
@@ -484,6 +514,7 @@ def run_cycle(
     identity: InternalClient,
     at: datetime | None = None,
     settings: Settings | None = None,
+    ai: InternalClient | None = None,
 ) -> dict[str, Any]:
     """执行一个完整周期；可被内部触发接口和后台线程共用。"""
 
@@ -530,6 +561,7 @@ def run_cycle(
         consultation=consultation,
         at=at_utc,
         limit=settings.worker_batch_size,
+        ai=ai,
     )
     return {
         "at": _iso(at_utc),
@@ -540,7 +572,9 @@ def run_cycle(
     }
 
 
-def _new_internal_clients(settings: Settings) -> tuple[InternalClient, InternalClient]:
+def _new_internal_clients(
+    settings: Settings,
+) -> tuple[InternalClient, InternalClient, InternalClient]:
     consultation = InternalClient(
         base_url=settings.consultation_base_url,
         internal_token=settings.internal_token,
@@ -551,7 +585,12 @@ def _new_internal_clients(settings: Settings) -> tuple[InternalClient, InternalC
         internal_token=settings.internal_token,
         service_label="身份服务",
     )
-    return consultation, identity
+    ai = InternalClient(
+        base_url=settings.ai_base_url,
+        internal_token=settings.internal_token,
+        service_label="智能问答服务",
+    )
+    return consultation, identity, ai
 
 
 def run_background_cycle() -> None:
@@ -559,13 +598,14 @@ def run_background_cycle() -> None:
 
     settings = get_settings()
     session = get_database().new_session()
-    consultation, identity = _new_internal_clients(settings)
+    consultation, identity, ai = _new_internal_clients(settings)
     try:
         run_cycle(
             session,
             consultation=consultation,
             identity=identity,
             settings=settings,
+            ai=ai,
         )
     except Exception:  # noqa: BLE001 - 后台循环必须持续运行并留下日志
         logger.exception("通知 worker 周期执行失败")
@@ -573,6 +613,7 @@ def run_background_cycle() -> None:
         session.close()
         consultation.close()
         identity.close()
+        ai.close()
 
 
 class BackgroundWorker:

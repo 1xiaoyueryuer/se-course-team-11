@@ -39,6 +39,16 @@ def identity_client() -> InternalClient:
     )
 
 
+@lru_cache
+def ai_client() -> InternalClient:
+    settings = get_settings()
+    return InternalClient(
+        base_url=settings.ai_base_url,
+        internal_token=settings.internal_token,
+        service_label="智能问答服务",
+    )
+
+
 def close_upstream_clients() -> None:
     if consultation_client.cache_info().currsize:
         consultation_client().close()
@@ -46,6 +56,9 @@ def close_upstream_clients() -> None:
     if identity_client.cache_info().currsize:
         identity_client().close()
         identity_client.cache_clear()
+    if ai_client.cache_info().currsize:
+        ai_client().close()
+        ai_client.cache_clear()
 
 
 SessionDep = Annotated[Session, Depends(get_session)]
@@ -58,3 +71,4 @@ InternalDep = Annotated[
 ]
 ConsultationDep = Annotated[InternalClient, Depends(consultation_client)]
 IdentityDep = Annotated[InternalClient, Depends(identity_client)]
+AIDep = Annotated[InternalClient, Depends(ai_client)]

@@ -133,6 +133,8 @@ class Attachment(Base):
     redacted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     redacted_by: Mapped[int | None] = mapped_column(BigInteger)
     redaction_reason: Mapped[str | None] = mapped_column(Text)
+    # 编辑时移除的图片保留元数据与时间，不物理删除，以满足历史保留要求。
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class TimelineEvent(Base):

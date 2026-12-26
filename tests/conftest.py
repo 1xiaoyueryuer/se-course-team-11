@@ -332,6 +332,8 @@ def platform() -> Platform:
             # worker 通过内部接口读取 due／outbox 并取管理员收件人，不能回落到固定端口。
             env["IDENTITY_BASE_URL"] = f"http://127.0.0.1:{service_ports['identity']}"
             env["CONSULTATION_BASE_URL"] = f"http://127.0.0.1:{service_ports['consultation']}"
+            # 公开版本变更事件经 worker 同步到 ai-service 检索索引（QN-04）。
+            env["AI_BASE_URL"] = f"http://127.0.0.1:{service_ports['ai']}"
         process = _start_process(
             [
                 sys.executable,

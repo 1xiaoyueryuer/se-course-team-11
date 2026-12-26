@@ -38,9 +38,13 @@ def analytics_projection(session: Session, params: PageParams) -> dict:
     initial = aliased(Evaluation)
     follow_up = aliased(Evaluation)
     first_reply = func.least(batch.c.first_reply_at, progress.c.at)
+    # 判断“阶段是否在首次回复之后重启”时必须用同一时钟：
+    # first_reply_at 与 stage_started_at 都由服务端 Python 写入，而 progress.created_at
+    # 由数据库 now() 生成，两者可能有微小偏差；直接用 least() 比较会把正常按时回复误判为缺失时限。
+    first_reply_same_clock = func.coalesce(batch.c.first_reply_at, progress.c.at)
     # 改派或整改可能已覆盖首次回复所在阶段的截止日。
     first_due = case(
-        (batch.c.stage_started_at > first_reply, None),
+        (batch.c.stage_started_at > first_reply_same_clock, None),
         else_=batch.c.stage_due_at,
     )
     query = (

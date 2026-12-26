@@ -33,3 +33,10 @@ __pycache__/
 *.sqlite3
 data/private/
 backend/uploads/
+
+# Frontend E2E artifacts
+test-results/
+playwright-report/
+
+# Generated OCR worker/wasm/traineddata assets copied from node_modules by Vite config
+frontend/admin-web/public/tesseract/

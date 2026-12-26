@@ -16,6 +16,7 @@ export interface CreateConsultationPayload {
   image_ids: number[]
   visibility: string
   identity_visible_to_unit: boolean
+  identity_visible_to_students: boolean
   phone_included: boolean
   confirm_visibility: true
 }
@@ -26,6 +27,7 @@ export interface UpdateConsultationPayload {
   image_ids: number[]
   visibility?: string
   identity_visible_to_unit?: boolean
+  identity_visible_to_students?: boolean
   phone_included?: boolean
 }
 
@@ -43,11 +45,17 @@ export interface RectificationPayload {
   description: string
 }
 
+export interface CreateConsultationResult {
+  consultation_id: number
+  status: string
+  row_version: number
+}
+
 export async function createConsultation(
   payload: CreateConsultationPayload,
   idempotencyKey: string,
-): Promise<ConsultationDetail> {
-  const { data } = await http.post<ConsultationDetail>(
+): Promise<CreateConsultationResult> {
+  const { data } = await http.post<CreateConsultationResult>(
     '/api/v1/consultations',
     payload,
     { headers: withIdempotencyKey(idempotencyKey) },

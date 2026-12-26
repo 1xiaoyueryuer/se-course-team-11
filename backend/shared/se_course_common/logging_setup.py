@@ -12,6 +12,7 @@ import sys
 from datetime import datetime, timezone
 
 from se_course_common.request_context import get_request_id
+from se_course_common.tracing import get_trace_context
 
 REDACTED = "<已脱敏>"
 
@@ -60,6 +61,12 @@ class JsonFormatter(logging.Formatter):
             "message": record.getMessage(),
             "request_id": get_request_id(),
         }
+        trace_context = get_trace_context()
+        if trace_context is not None:
+            payload["trace_id"] = trace_context.trace_id
+            payload["span_id"] = trace_context.span_id
+            if trace_context.parent_span_id is not None:
+                payload["parent_span_id"] = trace_context.parent_span_id
         if record.exc_info:
             payload["exception"] = redact(self.formatException(record.exc_info))
         return json.dumps(payload, ensure_ascii=False)

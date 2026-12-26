@@ -78,6 +78,30 @@ SERVICES: tuple[tuple[str, str, str, str], ...] = (
 DOMAINS = tuple(name for name, _, _, _ in SERVICES)
 
 
+def ensure_topic_unit(
+    platform: "Platform", admin_token: str, *, topic_id: int, unit_id: int
+) -> None:
+    """测试夹具：确保主题与单位存在启用中的受理关联（幂等，已启用时接受 409）。"""
+
+    import httpx
+
+    response = httpx.put(
+        f"{platform.gateway_url}/api/v1/topic-units",
+        headers={
+            "Authorization": f"Bearer {admin_token}",
+            "Content-Type": "application/json",
+        },
+        json={
+            "topic_id": topic_id,
+            "unit_id": unit_id,
+            "is_active": True,
+            "reason": "集成测试启用主题—单位受理关联",
+        },
+        timeout=15,
+    )
+    assert response.status_code in (200, 409), response.text
+
+
 @dataclass
 class Platform:
     """测试期间可用的平台入口与凭据。"""
@@ -267,6 +291,12 @@ def platform() -> Platform:
         # 让重试用例在两个周期内到达上限，生产默认值仍为 5 次／30 秒起。
         "NOTIFICATION_WORKER_MAX_ATTEMPTS": "2",
         "NOTIFICATION_WORKER_BASE_BACKOFF_SECONDS": "5",
+        # 集成测试会从同一回环地址发出大量请求与登录；治理阈值另有单测与容器实时验证。
+        "GATEWAY_RATE_LIMIT_PER_MINUTE": "100000",
+        "GATEWAY_LOGIN_RATE_LIMIT_PER_MINUTE": "100000",
+        "MONITOR_INTERVAL_SECONDS": "0",
+        # 登录锁定集成用例使用较短锁定时间；生产默认仍为 15 分钟。
+        "IDENTITY_LOGIN_LOCK_SECONDS": "2",
     }
     migration_env = {**base_env, **{db_env: role_urls[domain] for domain, _, db_env, _ in SERVICES}}
     _run_migrations(migration_env)

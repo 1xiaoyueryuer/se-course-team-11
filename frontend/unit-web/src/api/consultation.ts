@@ -2,7 +2,7 @@ import { http, withIdempotencyKey } from '@/api/client'
 import type { Page, UnitConsultationDetail, UnitConsultationSummary, FaqNomination } from '@/types/api'
 
 export async function fetchUnitConsultations(params: {
-  page?: number; page_size?: number; status?: string; keyword?: string
+  page?: number; page_size?: number; status?: string; keyword?: string; mine?: boolean
 }): Promise<Page<UnitConsultationSummary>> {
   const { data } = await http.get<Page<UnitConsultationSummary>>('/api/v1/unit/consultations', { params })
   return data
@@ -42,12 +42,12 @@ export async function supplementRequest(id: number, payload: { reason: string },
   return data
 }
 
-export async function publishProgress(id: number, payload: { body: string; public_body?: string }, key: string): Promise<UnitConsultationDetail> {
+export async function publishProgress(id: number, payload: { content: string; public_body?: string }, key: string): Promise<UnitConsultationDetail> {
   const { data } = await http.post<UnitConsultationDetail>(`/api/v1/consultations/${id}/progress`, payload, { headers: withIdempotencyKey(key) })
   return data
 }
 
-export async function finalReply(id: number, payload: { body: string; public_body?: string }, key: string): Promise<UnitConsultationDetail> {
+export async function finalReply(id: number, payload: { content: string; public_body?: string }, key: string): Promise<UnitConsultationDetail> {
   const { data } = await http.post<UnitConsultationDetail>(`/api/v1/consultations/${id}/final-reply`, payload, { headers: withIdempotencyKey(key) })
   return data
 }
@@ -72,8 +72,8 @@ export async function addRectification(
   return data
 }
 
-export async function withdrawReply(id: number, key: string): Promise<UnitConsultationDetail> {
-  const { data } = await http.post<UnitConsultationDetail>(`/api/v1/consultations/${id}/withdraw-reply`, {}, { headers: withIdempotencyKey(key) })
+export async function withdrawReply(id: number, reason: string, key: string): Promise<UnitConsultationDetail> {
+  const { data } = await http.post<UnitConsultationDetail>(`/api/v1/consultations/${id}/withdraw-reply`, { reason }, { headers: withIdempotencyKey(key) })
   return data
 }
 

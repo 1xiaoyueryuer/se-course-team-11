@@ -1,0 +1,52 @@
+# 四个独立前端（统一登录、学生端、单位端、管理员端）共用一个镜像：
+# 构建阶段一次生成四份 dist；运行阶段由 APP_NAME 选择静态目录，
+# 容器内 Nginx 提供 SPA 回退并把 /api 代理到 Compose 内的 gateway 服务。
+FROM node:24-alpine AS build
+
+ARG PUBLIC_HOST=localhost
+ARG AUTH_WEB_PORT=5176
+ARG STUDENT_WEB_PORT=5173
+ARG UNIT_WEB_PORT=5174
+ARG ADMIN_WEB_PORT=5175
+
+RUN npm install -g pnpm@12.29.0
+WORKDIR /app
+
+COPY frontend/auth-web /app/auth-web
+COPY frontend/student-web /app/student-web
+COPY frontend/unit-web /app/unit-web
+COPY frontend/admin-web /app/admin-web
+
+RUN pnpm --dir /app/auth-web install --frozen-lockfile \
+    && VITE_STUDENT_APP_URL="http://${PUBLIC_HOST}:${STUDENT_WEB_PORT}" \
+       VITE_UNIT_APP_URL="http://${PUBLIC_HOST}:${UNIT_WEB_PORT}" \
+       VITE_ADMIN_APP_URL="http://${PUBLIC_HOST}:${ADMIN_WEB_PORT}" \
+       pnpm --dir /app/auth-web build
+
+RUN pnpm --dir /app/student-web install --frozen-lockfile \
+    && VITE_AUTH_APP_URL="http://${PUBLIC_HOST}:${AUTH_WEB_PORT}" \
+       pnpm --dir /app/student-web build
+
+RUN pnpm --dir /app/unit-web install --frozen-lockfile \
+    && VITE_AUTH_APP_URL="http://${PUBLIC_HOST}:${AUTH_WEB_PORT}" \
+       pnpm --dir /app/unit-web build
+
+RUN pnpm --dir /app/admin-web install --frozen-lockfile \
+    && VITE_AUTH_APP_URL="http://${PUBLIC_HOST}:${AUTH_WEB_PORT}" \
+       pnpm --dir /app/admin-web build
+
+FROM nginx:1.27-alpine
+
+ENV APP_NAME=auth-web
+
+COPY deploy/nginx/frontend.conf.template /etc/nginx/frontend.conf.template
+COPY deploy/nginx/frontend-entrypoint.sh /usr/local/bin/frontend-entrypoint.sh
+RUN chmod +x /usr/local/bin/frontend-entrypoint.sh
+
+COPY --from=build /app/auth-web/dist /usr/share/nginx/html/auth-web
+COPY --from=build /app/student-web/dist /usr/share/nginx/html/student-web
+COPY --from=build /app/unit-web/dist /usr/share/nginx/html/unit-web
+COPY --from=build /app/admin-web/dist /usr/share/nginx/html/admin-web
+
+EXPOSE 80
+ENTRYPOINT ["/usr/local/bin/frontend-entrypoint.sh"]

@@ -106,12 +106,12 @@ function staffName(userId: number | null): string {
   return user ? `${user.display_name}（#${userId}）` : `#${userId}`
 }
 
-function statusTag(status: ConsultationStatus): 'info' | 'warning' | 'success' | 'danger' | '' {
+function statusTag(status: ConsultationStatus): 'info' | 'warning' | 'success' | 'danger' | 'primary' {
   if (status === 'pending') return 'warning'
   if (status === 'supervising') return 'danger'
   if (status === 'closed') return 'success'
   if (status === 'cancelled') return 'info'
-  return ''
+  return 'primary'
 }
 
 function search(): void {
@@ -142,11 +142,12 @@ function sizeChanged(size: number): void {
     </div>
 
     <div class="toolbar">
-      <el-select v-model="query.status" placeholder="全部状态" style="width: 150px" @change="search">
+      <el-select v-model="query.status" aria-label="按状态筛选" placeholder="全部状态" style="width: 150px" @change="search">
         <el-option v-for="option in STATUS_OPTIONS" :key="option.value" :label="option.label" :value="option.value" />
       </el-select>
       <el-select
         v-model="query.unitId"
+        aria-label="按目标单位筛选"
         clearable
         filterable
         placeholder="全部目标单位"
@@ -253,7 +254,7 @@ function sizeChanged(size: number): void {
 
 .link,
 .summary-link {
-  color: #409eff;
+  color: #1d4ed8;
   text-decoration: none;
 }
 
@@ -267,5 +268,19 @@ function sizeChanged(size: number): void {
 .pager {
   margin-top: 12px;
   justify-content: flex-end;
+}
+
+@media (max-width: 768px) {
+  .heading {
+    flex-wrap: wrap;
+  }
+
+  .heading h2 {
+    font-size: 20px;
+  }
+
+  .summary-link {
+    overflow-wrap: anywhere;
+  }
 }
 </style>

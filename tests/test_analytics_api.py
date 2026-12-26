@@ -8,14 +8,15 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from analytics_service.db import projection
+from analytics_service.db import projection, supervision_projection
 from analytics_service.projection import refresh_projection
-from conftest import INTERNAL_TOKEN, Platform
+from conftest import INTERNAL_TOKEN, Platform, ensure_topic_unit
 from se_course_common.errors import AppError, ErrorCode
 from test_consultation_api import get, login, post, submitted_id
 
 REPORT = "/api/v1/analytics/report"
 SOURCE = "/internal/analytics/projection"
+SUPERVISION_SOURCE = "/internal/analytics/supervisions"
 
 
 @pytest.fixture(scope="module")
@@ -40,7 +41,7 @@ def test_report_permissions_and_empty_range(platform: Platform, admin: str) -> N
     assert body["on_time_rate"] is None and body["average_hours"] is None
     assert body["ratings"]["average"] is None and body["ratings"]["satisfaction_rate"] is None
     assert body["supervision"] == {
-        "status": "not_ready", "overdue_count": None, "supervision_count": None
+        "status": "ready", "overdue_count": 0, "supervision_count": 0
     }
 
 
@@ -49,6 +50,7 @@ def test_report_tracks_real_changes(platform: Platform, admin: str) -> None:
     staff = login(platform, "staff01")
     unit = get(platform, staff, "/api/v1/auth/me").json()["unit_id"]
     topic = get(platform, admin, "/api/v1/topics").json()["items"][0]["id"]
+    ensure_topic_unit(platform, admin, topic_id=topic, unit_id=unit)
     today = datetime.now(timezone(timedelta(hours=8))).date()
     path = f"{REPORT}?from={today}&to={today + timedelta(days=1)}"
     before = get(platform, admin, path).json()
@@ -136,6 +138,92 @@ def test_multiple_pages_and_beijing_dates(platform: Platform, admin: str) -> Non
     finally:
         with engine.begin() as db:
             db.execute(sa.text("DELETE FROM consultations WHERE id = ANY(:ids)"), {"ids": ids})
+        engine.dispose()
+
+
+def test_supervision_history_counts(platform: Platform, admin: str) -> None:
+    """督办历史次数来自独立投影；按创建时间筛选，超时单量按咨询去重。"""
+    engine = sa.create_engine(platform.role_url("consultation"))
+    consultation_ids: list[int] = []
+    with engine.begin() as db:
+        for index, at in ((1, "2021-05-03 01:00Z"), (2, "2021-05-03 02:00Z")):
+            consultation_ids.append(
+                db.scalar(
+                    sa.text("""
+                        INSERT INTO consultations
+                            (type, topic_id, topic_name, unit_id, unit_name, student_id,
+                             content, public_content, status, created_at, stage_due_at)
+                        VALUES ('repair', 7, '维修', 10, '测试单位', 99, :content, '',
+                                'supervising', CAST(:at AS timestamptz), DATE '2021-05-03')
+                        RETURNING id
+                    """),
+                    {"content": f"督办统计测试 {index}", "at": at},
+                )
+            )
+        first, second = consultation_ids
+        db.execute(
+            sa.text("""
+                INSERT INTO supervisions
+                    (consultation_id, trigger_type, rule_version, stage_no, due_at,
+                     status, dedup_key, created_at, resolved_at)
+                VALUES
+                    (:first, 'timeout', 1, 1, DATE '2021-05-03', 'resolved',
+                     'analytics-test-a-1', '2021-05-03 10:00Z', '2021-05-04 01:00Z'),
+                    (:first, 'timeout', 1, 2, DATE '2021-05-04', 'open',
+                     'analytics-test-a-2', '2021-05-04 10:00Z', NULL),
+                    (:second, 'timeout', 1, 1, DATE '2021-05-04', 'open',
+                     'analytics-test-b-1', '2021-05-04 09:00Z', NULL),
+                    (:first, 'timeout', 1, 3, DATE '2021-05-06', 'open',
+                     'analytics-test-a-3', '2021-05-06 10:00Z', NULL)
+            """),
+            {"first": first, "second": second},
+        )
+    try:
+        result = get(platform, admin, REPORT + "?from=2021-05-03&to=2021-05-04")
+        assert result.status_code == 200, result.text
+        assert result.json()["supervision"] == {
+            "status": "ready",
+            "overdue_count": 2,
+            "supervision_count": 3,
+        }
+        first_day = get(platform, admin, REPORT + "?from=2021-05-03&to=2021-05-03").json()
+        assert first_day["supervision"] == {
+            "status": "ready", "overdue_count": 1, "supervision_count": 1
+        }
+        later = get(platform, admin, REPORT + "?from=2021-05-06&to=2021-05-06").json()
+        assert later["supervision"] == {
+            "status": "ready", "overdue_count": 1, "supervision_count": 1
+        }
+        empty_day = get(platform, admin, REPORT + "?from=2021-05-05&to=2021-05-05").json()
+        assert empty_day["supervision"] == {
+            "status": "ready", "overdue_count": 0, "supervision_count": 0
+        }
+
+        source = httpx.get(
+            platform.url("consultation") + SUPERVISION_SOURCE,
+            headers={"X-Internal-Token": INTERNAL_TOKEN},
+            params={"page_size": 100},
+        )
+        assert source.status_code == 200, source.text
+        facts = [row for row in source.json()["items"] if row["consultation_id"] in consultation_ids]
+        assert len(facts) == 4
+        assert set(facts[0]) == set(supervision_projection.c.keys())
+
+        analytics_engine = sa.create_engine(platform.role_url("analytics"))
+        with Session(analytics_engine) as session:
+            projected = session.execute(
+                sa.select(supervision_projection).where(
+                    supervision_projection.c.consultation_id.in_(consultation_ids)
+                )
+            ).all()
+            assert len(projected) == 4
+        analytics_engine.dispose()
+    finally:
+        with engine.begin() as db:
+            db.execute(
+                sa.text("DELETE FROM consultations WHERE id = ANY(:ids)"),
+                {"ids": consultation_ids},
+            )
         engine.dispose()
 
 

@@ -5,7 +5,7 @@ import uuid
 import httpx
 import pytest
 
-from conftest import Platform
+from conftest import Platform, ensure_topic_unit
 
 STAFF_PASSWORD = "it-sensitive-staff-password-123"
 PHONE = "13912345678"
@@ -77,6 +77,7 @@ def staff_context(platform: Platform, admin: str) -> tuple[str, dict]:
         },
     )
     assert created.status_code == 201, created.text
+    ensure_topic_unit(platform, admin, topic_id=topic["id"], unit_id=unit["id"])
     staff = login(platform, username, STAFF_PASSWORD)
     return staff, {"unit_id": unit["id"], "topic_id": topic["id"]}
 
@@ -301,3 +302,90 @@ def test_progress_and_final_reply_actions_redact_ignore_restrict(
     assert restricted.json()["finding"]["resolution_action"] == "restrict"
     assert restricted.json()["publication_action"] == "retracted"
     assert get(platform, student, f"/api/v1/public/consultations/{consultation_id}").status_code == 404
+
+
+def test_public_contact_record_and_evaluation_are_scanned_and_redacted(
+    platform: Platform, admin: str, student: str, staff_context: tuple[str, dict]
+) -> None:
+    staff, context = staff_context
+    email = "student01@example.com"
+    consultation_id = submit(platform, student, context, "宿舍网络端口松动，希望安排检修。")
+    close_public(platform, student, staff, consultation_id, "已安排检修并恢复网络。")
+
+    # 非公开联系记录不进入自动提示与公开厅。
+    private_contact = post(
+        platform,
+        staff,
+        f"/api/v1/consultations/{consultation_id}/contact-records",
+        {"method": "onsite", "result": f"内部备注证件 {ID_CARD}", "is_public": False},
+    )
+    assert private_contact.status_code == 201, private_contact.text
+    assert pending_for(platform, admin, consultation_id) == []
+
+    public_contact_text = f"已现场联系学生，预留电话 {PHONE}，确认上门时间。"
+    contact = post(
+        platform,
+        staff,
+        f"/api/v1/consultations/{consultation_id}/contact-records",
+        {"method": "onsite", "result": public_contact_text, "is_public": True},
+    )
+    assert contact.status_code == 201, contact.text
+    public_evaluation_text = f"处理很及时，后续可联系 {email}。"
+    evaluation = post(
+        platform,
+        student,
+        f"/api/v1/consultations/{consultation_id}/evaluations",
+        {"rating": 5, "comment": public_evaluation_text, "is_public": True},
+    )
+    assert evaluation.status_code == 201, evaluation.text
+
+    findings = pending_for(platform, admin, consultation_id)
+    contact_finding = next(item for item in findings if item["source_label"] == "联系记录")
+    evaluation_finding = next(item for item in findings if item["source_label"] == "评价")
+    assert PHONE in contact_finding["original_text"]
+    assert "phone" in {match["type"] for match in contact_finding["matches"]}
+    assert PHONE not in contact_finding["suggested_redacted_text"]
+    assert email in evaluation_finding["original_text"]
+    assert "email" in {match["type"] for match in evaluation_finding["matches"]}
+    assert email not in evaluation_finding["suggested_redacted_text"]
+
+    redacted_contact_text = "已现场联系学生（联系方式已隐去），确认上门时间。"
+    redacted_contact = post(
+        platform,
+        admin,
+        f"/api/v1/admin/sensitive-findings/{contact_finding['id']}/redact",
+        {"redacted_content": redacted_contact_text, "reason": "隐藏公开联系记录中的手机号"},
+    )
+    assert redacted_contact.status_code == 200, redacted_contact.text
+    redacted_evaluation_text = "处理很及时（联系方式已隐去）。"
+    redacted_evaluation = post(
+        platform,
+        admin,
+        f"/api/v1/admin/sensitive-findings/{evaluation_finding['id']}/redact",
+        {"redacted_content": redacted_evaluation_text, "reason": "隐藏公开评价中的邮箱"},
+    )
+    assert redacted_evaluation.status_code == 200, redacted_evaluation.text
+
+    public_detail = get(
+        platform, student, f"/api/v1/public/consultations/{consultation_id}"
+    ).json()
+    assert public_detail["redacted"] is True
+    assert public_detail["contact_records"][0]["result"] == redacted_contact_text
+    assert public_detail["evaluations"][0]["comment"] == redacted_evaluation_text
+    public_text = str(public_detail)
+    assert PHONE not in public_text
+    assert email not in public_text
+
+    # 内部原文与授权详情保留，公开版本单独更新。
+    staff_detail = get(
+        platform, staff, f"/api/v1/unit/consultations/{consultation_id}"
+    ).json()
+    staff_public_contact = next(
+        item
+        for item in staff_detail["contact_records"]
+        if item["result"] == public_contact_text
+    )
+    assert staff_public_contact["result"] != public_detail["contact_records"][0]["result"]
+    assert staff_detail["contact_records"][0]["result"] == f"内部备注证件 {ID_CARD}"
+    assert staff_detail["evaluations"][0]["comment"] == public_evaluation_text
+    assert staff_detail["evaluations"][0]["comment"] != public_detail["evaluations"][0]["comment"]

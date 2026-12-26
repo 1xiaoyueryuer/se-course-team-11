@@ -103,12 +103,13 @@ export interface ContactRecord {
 }
 
 export type PrivacyRequestType = 'redact' | 'visibility_change'
-export type PrivacyRequestStatus = 'pending' | 'approved' | 'rejected'
+export type PrivacyRequestStatus = 'pending' | 'approved' | 'rejected' | 'withdrawn'
 
 export interface PrivacyRequest {
   id: number
   consultation_id: number
   requester_id: number
+  requester_name: string | null
   requester_role: Role | string
   request_type: PrivacyRequestType
   reason: string
@@ -123,6 +124,7 @@ export interface ConsultationDetail extends ConsultationSummary {
   content: string
   public_content: string
   identity_visible_to_unit: boolean
+  identity_visible_to_students: boolean
   phone_included: boolean
   phone: string | null
   final_reply: string | null
@@ -145,6 +147,7 @@ export interface PublicConsultation {
   topic_name: string
   unit_id: number
   unit_name: string
+  author_name: string | null
   question: string
   answer: string | null
   closed_at: string | null
@@ -171,6 +174,15 @@ export interface Topic {
   code: string
   name: string
   description: string | null
+  is_active: boolean
+}
+
+export interface TopicUnit {
+  id: number
+  topic_id: number
+  topic_name: string
+  unit_id: number
+  unit_name: string
   is_active: boolean
 }
 

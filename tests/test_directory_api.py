@@ -10,6 +10,7 @@ from datetime import date, timedelta
 
 import httpx
 import pytest
+import sqlalchemy as sa
 
 from conftest import Platform
 
@@ -76,6 +77,60 @@ def test_seeded_units_are_listed_in_stable_order(platform: Platform, student: st
     assert kinds <= {"department", "college"}
     # 种子数据是课程模拟快照，必须与管理员录入的数据区分开。
     assert {item["source"] for item in body["items"]} == {"simulation_snapshot"}
+
+
+def test_seeded_topic_units_cover_all_topics(platform: Platform, student: str) -> None:
+    topics = httpx.get(
+        f"{platform.gateway_url}/api/v1/topics?page_size=100", headers=auth(student), timeout=15
+    ).json()["items"]
+    units = httpx.get(
+        f"{platform.gateway_url}/api/v1/units?page_size=100", headers=auth(student), timeout=15
+    ).json()["items"]
+    links: list[dict] = []
+    page = 1
+    while True:
+        response = httpx.get(
+            f"{platform.gateway_url}/api/v1/topic-units?page={page}&page_size=100",
+            headers=auth(student),
+            timeout=15,
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        links.extend(body["items"])
+        if len(links) >= body["total"] or not body["items"]:
+            break
+        page += 1
+    topic_codes = {item["id"]: item["code"] for item in topics}
+    unit_codes = {item["id"]: item["code"] for item in units}
+    active = {
+        (topic_codes[item["topic_id"]], unit_codes[item["unit_id"]])
+        for item in links
+        if item["is_active"]
+    }
+    expected = {
+        ("jwsw", "jwc"),
+        ("xjzm", "jwc"),
+        ("zsgl", "hqssfw"),
+        ("stfw", "hqstfw"),
+        ("stfw", "szyyzx"),
+        ("wlzx", "szyyzx"),
+        ("aqgl", "aqbwb"),
+        ("hqwx", "hqwxsd"),
+        ("hqwx", "hqwyfw"),
+        ("sfbz", "jhcwc"),
+        ("sfbz", "xsc"),
+        ("jysx", "xsc"),
+        ("xyjw", "zcsysc"),
+        ("tsgfw", "tsg"),
+        ("qt", "bgs"),
+    }
+    assert expected <= active
+    college_codes = {item["code"] for item in units if item["kind"] == "college"}
+    assert {("xyjw", code) for code in college_codes} <= active
+    assert {code for code, _ in active} >= {
+        "jwsw", "xjzm", "zsgl", "stfw", "wlzx", "aqgl",
+        "hqwx", "sfbz", "jysx", "xyjw", "tsgfw", "qt",
+    }
 
 
 def test_unit_filters_and_pagination(platform: Platform, student: str) -> None:
@@ -150,6 +205,111 @@ def test_calendar_default_weekend_rule(platform: Platform, student: str) -> None
     flags = {day["date"]: day["is_workday"] for day in body["days"]}
     assert flags["2026-03-07"] is False and flags["2026-03-08"] is False
     assert flags["2026-03-02"] is True
+
+
+def test_seeded_real_holiday_and_adjusted_workdays(platform: Platform, student: str) -> None:
+    """2026／2027 年国务院办公厅节假日与调休已作为工作日历例外预置，并标注来源。"""
+
+    def window(start: str, end: str) -> dict:
+        response = httpx.get(
+            f"{platform.gateway_url}/api/v1/calendar?start={start}&end={end}",
+            headers=auth(student),
+            timeout=15,
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    new_year = window("2026-01-01", "2026-01-04")
+    assert new_year["workday_count"] == 1
+    assert {day["date"]: day["is_workday"] for day in new_year["days"]} == {
+        "2026-01-01": False,
+        "2026-01-02": False,
+        "2026-01-03": False,
+        "2026-01-04": True,
+    }
+    assert all("国办发明电〔2025〕7号" in (day["note"] or "") for day in new_year["days"])
+
+    spring = window("2026-02-14", "2026-02-23")
+    assert spring["workday_count"] == 1
+    spring_flags = {day["date"]: day["is_workday"] for day in spring["days"]}
+    assert spring_flags["2026-02-14"] is True
+    assert all(
+        not spring_flags[day] for day in spring_flags if day != "2026-02-14"
+    )
+
+    labor = window("2026-05-01", "2026-05-09")
+    assert labor["workday_count"] == 4
+    labor_flags = {day["date"]: day["is_workday"] for day in labor["days"]}
+    assert all(not labor_flags[f"2026-05-0{day}"] for day in range(1, 6))
+    assert labor_flags["2026-05-09"] is True
+
+    national = window("2026-09-20", "2026-10-10")
+    assert national["workday_count"] == 11
+    national_flags = {day["date"]: day["is_workday"] for day in national["days"]}
+    assert national_flags["2026-09-20"] is True
+    assert national_flags["2026-09-25"] is False
+    assert national_flags["2026-10-01"] is False and national_flags["2026-10-07"] is False
+    assert national_flags["2026-10-10"] is True
+
+    # 清明节 2026-04-06 已种子化；管理员可覆盖该日说明与设置。
+    qingming = window("2026-04-04", "2026-04-06")
+    assert qingming["workday_count"] == 0
+    assert all(
+        day["is_workday"] is False and "清明节假期" in (day["note"] or "")
+        for day in qingming["days"]
+    )
+
+    spring_2027 = window("2027-01-31", "2027-02-14")
+    assert spring_2027["workday_count"] == 6
+    spring_2027_flags = {day["date"]: day["is_workday"] for day in spring_2027["days"]}
+    assert spring_2027_flags["2027-01-31"] is True
+    assert spring_2027_flags["2027-02-05"] is False
+    assert spring_2027_flags["2027-02-13"] is False
+    assert spring_2027_flags["2027-02-14"] is True
+    sourced_days = [
+        day for day in spring_2027["days"] if day["date"] in ("2027-01-31", "2027-02-14")
+    ]
+    assert all("国办发明电〔2026〕10号" in (day["note"] or "") for day in sourced_days)
+
+
+def test_reseed_calendar_preserves_admin_override(platform: Platform) -> None:
+    """重复执行日历种子只补齐缺失项，不覆盖管理员对已有日期的修改。"""
+
+    from sqlalchemy.orm import Session
+
+    from directory_service import models as directory_models
+    from directory_service.seed import seed_calendar
+
+    engine = sa.create_engine(platform.role_url("directory"))
+    target = date(2027, 1, 1)
+    statement = sa.select(directory_models.CalendarRule).where(
+        directory_models.CalendarRule.date == target
+    )
+    with Session(engine) as session:
+        rule = session.scalar(statement)
+        assert rule is not None
+        original_workday, original_note = rule.is_workday, rule.note
+        rule.is_workday = True
+        rule.note = "管理员覆盖测试"
+        session.commit()
+    try:
+        with Session(engine) as session:
+            results = seed_calendar(session)
+            session.commit()
+            assert len(results) == 73
+            assert all(status.startswith("已存在") for _, status in results)
+            rule = session.scalar(statement)
+            assert rule is not None
+            assert rule.is_workday is True
+            assert rule.note == "管理员覆盖测试"
+    finally:
+        with Session(engine) as session:
+            rule = session.scalar(statement)
+            if rule is not None:
+                rule.is_workday = original_workday
+                rule.note = original_note
+                session.commit()
+        engine.dispose()
 
 
 def test_admin_sets_holiday_and_shift_workday(platform: Platform, student: str, admin: str) -> None:
@@ -346,21 +506,156 @@ def test_create_unit_is_idempotent(platform: Platform, admin: str) -> None:
 
 def test_update_unit_and_no_op_is_conflict(platform: Platform, admin: str) -> None:
     created = create_unit(platform, admin)
+    assert created.json()["row_version"] == 1
     unit_id = created.json()["id"]
     updated = httpx.patch(
         f"{platform.gateway_url}/api/v1/units/{unit_id}",
         headers=auth(admin),
-        json={"name": f"改名单位{uuid.uuid4().hex[:6]}", "reason": "集成测试改名"},
+        json={
+            "name": f"改名单位{uuid.uuid4().hex[:6]}",
+            "expected_version": 1,
+            "reason": "集成测试改名",
+        },
         timeout=15,
     )
     assert updated.status_code == 200, updated.text
+    assert updated.json()["row_version"] == 2
     no_change = httpx.patch(
         f"{platform.gateway_url}/api/v1/units/{unit_id}",
         headers=auth(admin),
-        json={"name": updated.json()["name"], "reason": "集成测试重复改名"},
+        json={
+            "name": updated.json()["name"],
+            "expected_version": updated.json()["row_version"],
+            "reason": "集成测试重复改名",
+        },
         timeout=15,
     )
     assert no_change.status_code == 409
+
+
+def test_update_unit_rejects_stale_version(platform: Platform, admin: str) -> None:
+    created = create_unit(platform, admin)
+    unit_id = created.json()["id"]
+    assert created.json()["row_version"] == 1
+    first_name = f"并发修改A{uuid.uuid4().hex[:6]}"
+    first = httpx.patch(
+        f"{platform.gateway_url}/api/v1/units/{unit_id}",
+        headers=auth(admin),
+        json={
+            "name": first_name,
+            "expected_version": 1,
+            "reason": "集成测试第一次修改",
+        },
+        timeout=15,
+    )
+    assert first.status_code == 200, first.text
+    assert first.json()["row_version"] == 2
+
+    stale_name = f"并发修改B{uuid.uuid4().hex[:6]}"
+    stale = httpx.patch(
+        f"{platform.gateway_url}/api/v1/units/{unit_id}",
+        headers=auth(admin),
+        json={
+            "name": stale_name,
+            "expected_version": 1,
+            "reason": "集成测试过期版本修改",
+        },
+        timeout=15,
+    )
+    assert stale.status_code == 409
+    assert stale.json()["message"] == "数据已被其他人修改，请刷新后重试"
+    assert stale.json()["field_errors"]["expected_version"]
+
+    detail = httpx.get(
+        f"{platform.gateway_url}/api/v1/units/{unit_id}", headers=auth(admin), timeout=15
+    )
+    assert detail.status_code == 200
+    assert detail.json()["name"] == first_name
+    assert detail.json()["row_version"] == 2
+
+    missing_version = httpx.patch(
+        f"{platform.gateway_url}/api/v1/units/{unit_id}",
+        headers=auth(admin),
+        json={"name": stale_name, "reason": "集成测试缺少版本号"},
+        timeout=15,
+    )
+    assert missing_version.status_code == 422
+    assert "expected_version" in missing_version.json()["field_errors"]
+
+    # 启停用也会推进版本，避免“打开编辑后管理员被停用，旧表单仍能覆盖”。
+    disabled = httpx.post(
+        f"{platform.gateway_url}/api/v1/units/{unit_id}/disable",
+        headers=auth(admin),
+        json={"reason": "集成测试停用单位推进版本"},
+        timeout=15,
+    )
+    assert disabled.status_code == 200
+    assert disabled.json()["row_version"] == 3
+    stale_after_toggle = httpx.patch(
+        f"{platform.gateway_url}/api/v1/units/{unit_id}",
+        headers=auth(admin),
+        json={
+            "name": stale_name,
+            "expected_version": 2,
+            "reason": "集成测试启停用后版本过期",
+        },
+        timeout=15,
+    )
+    assert stale_after_toggle.status_code == 409
+    assert stale_after_toggle.json()["message"] == "数据已被其他人修改，请刷新后重试"
+
+
+def test_update_topic_rejects_stale_version(platform: Platform, admin: str) -> None:
+    created = httpx.post(
+        f"{platform.gateway_url}/api/v1/topics",
+        headers=auth(admin),
+        json={
+            "code": unique_code("it-topic-lock"),
+            "name": f"并发主题{uuid.uuid4().hex[:6]}",
+            "description": "集成测试乐观锁主题",
+            "sort_order": 901,
+            "reason": "集成测试新增并发主题",
+        },
+        timeout=15,
+    )
+    assert created.status_code == 201, created.text
+    topic_id = created.json()["id"]
+    assert created.json()["row_version"] == 1
+
+    first_name = f"并发主题A{uuid.uuid4().hex[:6]}"
+    first = httpx.patch(
+        f"{platform.gateway_url}/api/v1/topics/{topic_id}",
+        headers=auth(admin),
+        json={
+            "name": first_name,
+            "expected_version": 1,
+            "reason": "集成测试第一次修改主题",
+        },
+        timeout=15,
+    )
+    assert first.status_code == 200, first.text
+    assert first.json()["row_version"] == 2
+
+    stale = httpx.patch(
+        f"{platform.gateway_url}/api/v1/topics/{topic_id}",
+        headers=auth(admin),
+        json={
+            "name": f"并发主题B{uuid.uuid4().hex[:6]}",
+            "expected_version": 1,
+            "reason": "集成测试过期版本修改主题",
+        },
+        timeout=15,
+    )
+    assert stale.status_code == 409
+    assert stale.json()["message"] == "数据已被其他人修改，请刷新后重试"
+    assert stale.json()["field_errors"]["expected_version"]
+
+    detail = httpx.get(
+        f"{platform.gateway_url}/api/v1/topics/{topic_id}", headers=auth(admin), timeout=15
+    )
+    assert detail.status_code == 200
+    assert detail.json()["name"] == first_name
+    assert detail.json()["row_version"] == 2
 
 
 def test_disable_hides_unit_from_default_list(platform: Platform, admin: str, student: str) -> None:

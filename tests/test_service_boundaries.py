@@ -141,12 +141,35 @@ def test_gateway_does_not_proxy_internal_prefixes(platform) -> None:
 
 
 def test_gateway_reports_unavailable_upstream_instead_of_empty_data(platform) -> None:
+    # 可选上游异常不再让网关存活检查失败，但就绪检查会明确报出降级上游。
     health = httpx.get(f"{platform.dead_gateway_url}/healthz", timeout=20)
-    assert health.status_code == 503
-    assert health.json()["code"] == "SERVICE_UNAVAILABLE"
-    assert "ai" in health.json()["message"]
+    assert health.status_code == 200
+    assert health.json()["status"] == "ok"
+    assert "degraded" in health.json()["checks"]["upstreams"]
+    assert "ai" in health.json()["checks"]["upstreams"]
+    ready = httpx.get(f"{platform.dead_gateway_url}/readyz", timeout=20)
+    assert ready.status_code == 503
+    assert ready.json()["code"] == "SERVICE_UNAVAILABLE"
+    assert "ai" in ready.json()["message"]
 
-    proxied = httpx.get(f"{platform.dead_gateway_url}/api/v1/ai/conversations", timeout=20)
+    # 网关在转发前先做粗粒度鉴权：缺令牌返回 401，不会因为上游不可用而变成 503。
+    anonymous = httpx.get(f"{platform.dead_gateway_url}/api/v1/ai/conversations", timeout=20)
+    assert anonymous.status_code == 401
+    assert anonymous.json()["code"] == "UNAUTHENTICATED"
+
+    login = httpx.post(
+        f"{platform.dead_gateway_url}/api/v1/auth/login",
+        json={"username": "student01", "password": platform.seed_demo_password},
+        timeout=20,
+    )
+    assert login.status_code == 200, login.text
+    token = login.json()["access_token"]
+
+    proxied = httpx.get(
+        f"{platform.dead_gateway_url}/api/v1/ai/conversations",
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=20,
+    )
     assert proxied.status_code == 503
     body = proxied.json()
     assert body["code"] == "SERVICE_UNAVAILABLE"

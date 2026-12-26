@@ -1,0 +1,89 @@
+{
+  "uid": "se-course-overview",
+  "title": "校园事务微服务总览",
+  "tags": ["se-course", "microservices"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": { "from": "now-1h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "服务存活（up）",
+      "gridPos": { "x": 0, "y": 0, "w": 8, "h": 6 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "up", "legendFormat": "{{job}}" }],
+      "fieldConfig": { "defaults": { "mappings": [{ "type": "value", "options": { "0": { "text": "DOWN", "color": "red" }, "1": { "text": "UP", "color": "green" } } }], "thresholds": { "mode": "absolute", "steps": [{ "color": "red", "value": null }, { "color": "green", "value": 1 }] } } }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "请求速率（req/s）",
+      "gridPos": { "x": 8, "y": 0, "w": 8, "h": 6 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "sum by (service) (rate(se_course_http_requests_total[1m]))", "legendFormat": "{{service}}" }]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "5xx 错误率",
+      "gridPos": { "x": 16, "y": 0, "w": 8, "h": 6 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "100 * sum by (service) (rate(se_course_http_requests_total{status=~\"5..\"}[5m])) / clamp_min(sum by (service) (rate(se_course_http_requests_total[5m])), 0.001)", "legendFormat": "{{service}} %" }],
+      "fieldConfig": { "defaults": { "unit": "percent" } }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "P95 请求延迟",
+      "gridPos": { "x": 0, "y": 6, "w": 12, "h": 7 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "histogram_quantile(0.95, sum by (le, service) (rate(se_course_http_request_duration_seconds_bucket[5m])))", "legendFormat": "{{service}} P95" }],
+      "fieldConfig": { "defaults": { "unit": "s" } }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "网关上游健康",
+      "gridPos": { "x": 12, "y": 6, "w": 12, "h": 7 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "se_course_upstream_up", "legendFormat": "{{upstream}}" }]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "数据库连接池与可用性",
+      "gridPos": { "x": 0, "y": 13, "w": 12, "h": 7 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "se_course_db_pool_connections", "legendFormat": "{{service}} {{state}}" },
+        { "refId": "B", "expr": "se_course_database_up", "legendFormat": "{{service}} db_up" }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "队列积压与咨询状态",
+      "gridPos": { "x": 12, "y": 13, "w": 12, "h": 7 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "se_course_dispatch_tasks", "legendFormat": "notify {{status}}" },
+        { "refId": "B", "expr": "se_course_outbox_unconsumed", "legendFormat": "outbox 未消费" },
+        { "refId": "C", "expr": "se_course_consultations", "legendFormat": "咨询 {{status}}" }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "登录锁定与进程内存",
+      "gridPos": { "x": 0, "y": 20, "w": 24, "h": 7 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "se_course_login_lockouts_active", "legendFormat": "锁定账号" },
+        { "refId": "B", "expr": "se_course_process_resident_memory_bytes", "legendFormat": "{{service}} RSS" }
+      ]
+    }
+  ]
+}

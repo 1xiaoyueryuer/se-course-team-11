@@ -23,9 +23,22 @@ export async function listPrivacyRequests(params: {
   page?: number
   page_size?: number
   status?: string
+  consultation_id?: number
 }): Promise<Page<PrivacyRequest>> {
   const { data } = await http.get<Page<PrivacyRequest>>('/api/v1/privacy-requests', {
     params,
   })
+  return data
+}
+
+export async function withdrawPrivacyRequest(
+  requestId: number,
+  idempotencyKey: string,
+): Promise<PrivacyRequest> {
+  const { data } = await http.post<PrivacyRequest>(
+    `/api/v1/privacy-requests/${requestId}/withdraw`,
+    {},
+    { headers: withIdempotencyKey(idempotencyKey) },
+  )
   return data
 }

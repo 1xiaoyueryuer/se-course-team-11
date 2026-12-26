@@ -5,12 +5,13 @@
 """
 
 import logging
+import time
 from collections.abc import Callable, Sequence
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from se_course_common.errors import (
@@ -21,11 +22,21 @@ from se_course_common.errors import (
     error_body,
 )
 from se_course_common.logging_setup import configure_logging
+from se_course_common.metrics import MetricsRegistry, RequestTimer
 from se_course_common.request_context import (
     REQUEST_ID_HEADER,
     get_request_id,
     new_request_id,
     set_request_id,
+)
+from se_course_common.tracing import (
+    TRACEPARENT_HEADER,
+    TRACE_ID_HEADER,
+    build_trace_context,
+    configure_tracing,
+    record_span,
+    reset_trace_context,
+    set_trace_context,
 )
 
 logger = logging.getLogger(__name__)
@@ -39,15 +50,60 @@ def error_response(
     message: str,
     *,
     field_errors: dict[str, str] | None = None,
+    headers: dict[str, str] | None = None,
 ) -> JSONResponse:
-    headers = {REQUEST_ID_HEADER: get_request_id()}
+    response_headers = {REQUEST_ID_HEADER: get_request_id()}
     if status_code == 401:
-        headers["WWW-Authenticate"] = "Bearer"
+        response_headers["WWW-Authenticate"] = "Bearer"
+    if headers:
+        response_headers.update(headers)
     return JSONResponse(
         status_code=status_code,
         content=error_body(code, message, request_id=get_request_id(), field_errors=field_errors),
-        headers=headers,
+        headers=response_headers,
     )
+
+
+def _collect_database_metrics(registry: MetricsRegistry, database) -> None:
+    """采集连接池与数据库连通性指标；失败时标记 database_up=0 而不是抛到 /metrics。"""
+
+    pool = getattr(getattr(database, "engine", None), "pool", None)
+    if pool is not None:
+        def number(method_name: str) -> float:
+            method = getattr(pool, method_name, None)
+            try:
+                return float(method()) if callable(method) else 0.0
+            except Exception:  # noqa: BLE001
+                return 0.0
+
+        size = number("size")
+        max_overflow = float(getattr(pool, "_max_overflow", 0) or 0)
+        registry.set_gauge(
+            "se_course_db_pool_connections",
+            labels={"state": "checked_out"},
+            value=number("checkedout"),
+        )
+        registry.set_gauge(
+            "se_course_db_pool_connections",
+            labels={"state": "checked_in"},
+            value=number("checkedin"),
+        )
+        registry.set_gauge(
+            "se_course_db_pool_connections",
+            labels={"state": "size"},
+            value=size,
+        )
+        registry.set_gauge(
+            "se_course_db_pool_connections",
+            labels={"state": "capacity"},
+            value=size + max_overflow,
+        )
+    try:
+        database.check()
+        database_up = 1.0
+    except Exception:  # noqa: BLE001 - 数据库不可用时由指标与告警体现
+        database_up = 0.0
+    registry.set_gauge("se_course_database_up", labels={}, value=database_up)
 
 
 def validation_field_errors(exc: RequestValidationError) -> dict[str, str]:
@@ -72,17 +128,27 @@ def create_service_app(
     log_level: str = "INFO",
     lifespan=None,
     health_checks: Sequence[tuple[str, Callable[[], None]]] = (),
+    degraded_health_checks: Sequence[tuple[str, Callable[[], None]]] = (),
+    database=None,
+    metric_collectors: Sequence[Callable[[MetricsRegistry], None]] = (),
 ) -> FastAPI:
     """建立带统一契约的 FastAPI 应用。
 
-    ``health_checks`` 是 ``(名称, 检查函数)`` 序列：``/healthz`` 会逐个执行真实检查
-    （业务服务传入数据库连通检查，网关传入各上游探测），任一失败返回 503 与错误信封，
-    而不是谎报健康。
+    ``health_checks`` 是必需的 ``(名称, 检查函数)`` 序列，失败时 ``/healthz`` 与
+    ``/readyz`` 都返回 503；``degraded_health_checks`` 是可选依赖（如网关的上游探测），
+    失败只标记为 degraded，不影响 ``/healthz``，但会让 ``/readyz`` 返回 503。
     """
 
     configure_logging(service_name, log_level)
+    configure_tracing(service_name)
     # 接口层不做斜杠重定向：路径写错直接 404，避免客户端在 307 后落到别的路由。
     app = FastAPI(title=title, version=version, lifespan=lifespan, redirect_slashes=False)
+    metrics = MetricsRegistry(service_name)
+    app.state.metrics = metrics
+    for collector in metric_collectors:
+        metrics.add_collector(collector)
+    if database is not None:
+        metrics.add_collector(lambda registry: _collect_database_metrics(registry, database))
 
     app.add_middleware(
         CORSMiddleware,
@@ -90,7 +156,7 @@ def create_service_app(
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=[REQUEST_ID_HEADER],
+        expose_headers=[REQUEST_ID_HEADER, TRACE_ID_HEADER],
     )
 
     @app.middleware("http")
@@ -103,12 +169,54 @@ def create_service_app(
         )
         set_request_id(request_id)
         request.state.request_id = request_id
-        response = await call_next(request)
-        response.headers[REQUEST_ID_HEADER] = request_id
-        return response
+        trace_context = build_trace_context(request.headers.get(TRACEPARENT_HEADER))
+        trace_token = set_trace_context(trace_context)
+        started_ns = time.time_ns()
+        status_code = 500
+        route_label = "unmatched"
+        try:
+            response = await call_next(request)
+            status_code = response.status_code
+            response.headers[REQUEST_ID_HEADER] = request_id
+            response.headers[TRACE_ID_HEADER] = trace_context.trace_id
+            return response
+        finally:
+            route = request.scope.get("route")
+            route_label = getattr(route, "path", None) or "unmatched"
+            record_span(
+                trace_context=trace_context,
+                name=f"{request.method} {route_label}",
+                kind="SERVER",
+                start_ns=started_ns,
+                end_ns=time.time_ns(),
+                attributes={
+                    "http.request.method": request.method,
+                    "http.route": route_label,
+                    "http.response.status_code": status_code,
+                },
+                error=status_code >= 500,
+            )
+            reset_trace_context(trace_token)
 
-    @app.get("/healthz", tags=["平台"], summary="就绪与依赖检查")
-    async def healthz() -> JSONResponse:
+    @app.middleware("http")
+    async def metrics_middleware(request: Request, call_next):
+        timer = RequestTimer()
+        status_code = 500
+        try:
+            response = await call_next(request)
+            status_code = response.status_code
+            return response
+        finally:
+            route = request.scope.get("route")
+            route_label = getattr(route, "path", None) or "unmatched"
+            metrics.observe_request(
+                method=request.method,
+                route=route_label,
+                status_code=status_code,
+                duration_seconds=timer.elapsed(),
+            )
+
+    def _evaluate_checks(*, include_degraded: bool) -> tuple[dict[str, str], list[str]]:
         checks: dict[str, str] = {}
         failed: list[str] = []
         for name, check in health_checks:
@@ -116,7 +224,6 @@ def create_service_app(
                 check()
                 checks[name] = "ok"
             except AppError as exc:
-                # 业务级检查（如网关探测上游）自带可读原因，保留它便于定位。
                 logger.warning("健康检查项 %s 失败：%s", name, exc.message)
                 checks[name] = "failed"
                 failed.append(f"{name}（{exc.message}）")
@@ -124,6 +231,25 @@ def create_service_app(
                 logger.exception("健康检查项 %s 失败", name)
                 checks[name] = "failed"
                 failed.append(name)
+        for name, check in degraded_health_checks:
+            try:
+                check()
+                checks[name] = "ok"
+            except AppError as exc:
+                logger.warning("可选健康检查项 %s 降级：%s", name, exc.message)
+                checks[name] = f"degraded（{exc.message}）"
+                if include_degraded:
+                    failed.append(f"{name}（{exc.message}）")
+            except Exception:  # noqa: BLE001 - 可选依赖失败不阻断存活检查
+                logger.exception("可选健康检查项 %s 降级", name)
+                checks[name] = "degraded"
+                if include_degraded:
+                    failed.append(name)
+        return checks, failed
+
+    @app.get("/healthz", tags=["平台"], summary="存活与必需依赖检查")
+    async def healthz() -> JSONResponse:
+        checks, failed = _evaluate_checks(include_degraded=False)
         if failed:
             return error_response(
                 503,
@@ -142,10 +268,43 @@ def create_service_app(
             headers={REQUEST_ID_HEADER: get_request_id()},
         )
 
+    @app.get("/readyz", tags=["平台"], summary="就绪检查（含可选依赖）")
+    async def readyz() -> JSONResponse:
+        checks, failed = _evaluate_checks(include_degraded=True)
+        if failed:
+            return error_response(
+                503,
+                ErrorCode.SERVICE_UNAVAILABLE,
+                "依赖检查失败：" + "、".join(failed),
+                field_errors=None,
+            )
+        return JSONResponse(
+            status_code=200,
+            content={
+                "status": "ok",
+                "service": service_name,
+                "version": version,
+                "checks": checks,
+            },
+            headers={REQUEST_ID_HEADER: get_request_id()},
+        )
+
+    @app.get("/metrics", tags=["平台"], summary="Prometheus 指标")
+    async def metrics_view() -> PlainTextResponse:
+        return PlainTextResponse(
+            metrics.render_prometheus(),
+            media_type="text/plain; version=0.0.4; charset=utf-8",
+            headers={REQUEST_ID_HEADER: get_request_id()},
+        )
+
     @app.exception_handler(AppError)
     async def handle_app_error(request: Request, exc: AppError) -> JSONResponse:
         return error_response(
-            exc.status_code, exc.code, exc.message, field_errors=exc.field_errors
+            exc.status_code,
+            exc.code,
+            exc.message,
+            field_errors=exc.field_errors,
+            headers=exc.headers,
         )
 
     @app.exception_handler(RequestValidationError)
@@ -176,7 +335,9 @@ def create_service_app(
         message = DEFAULT_MESSAGE.get(code, "请求处理失败")
         if isinstance(exc.detail, str) and exc.detail and exc.status_code not in mapping:
             message = exc.detail
-        return error_response(exc.status_code, code, message)
+        return error_response(
+            exc.status_code, code, message, headers=dict(exc.headers) if exc.headers else None
+        )
 
     @app.exception_handler(Exception)
     async def handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:

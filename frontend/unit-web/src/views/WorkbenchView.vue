@@ -30,6 +30,7 @@ async function loadPage(): Promise<void> {
       page: page.value, page_size: pageSize.value,
       status: status.value || undefined,
       keyword: keyword.value || undefined,
+      mine: mine.value || undefined,
     })
     list.value = result.items
     total.value = result.total
@@ -38,8 +39,8 @@ async function loadPage(): Promise<void> {
 
 function search(): void { page.value = 1; void loadPage() }
 function pageChanged(): void { void loadPage() }
-function statusTag(s: ConsultationStatus): 'info' | 'warning' | 'success' | 'danger' | '' {
-  if (s === 'pending') return 'warning'; if (s === 'supervising') return 'danger'; if (s === 'closed') return 'success'; return ''
+function statusTag(s: ConsultationStatus): 'info' | 'warning' | 'success' | 'danger' | 'primary' {
+  if (s === 'pending') return 'warning'; if (s === 'supervising') return 'danger'; if (s === 'closed') return 'success'; if (s === 'cancelled') return 'info'; return 'primary'
 }
 </script>
 
@@ -47,10 +48,10 @@ function statusTag(s: ConsultationStatus): 'info' | 'warning' | 'success' | 'dan
   <div class="page-card">
     <h2>本单位咨询</h2>
     <div class="toolbar">
-      <el-select v-model="status" style="width: 140px" @change="search">
+      <el-select v-model="status" aria-label="按状态筛选" style="width: 140px" @change="search">
         <el-option v-for="(label, key) in STATUS_LABELS" :key="key" :label="label" :value="key" />
       </el-select>
-      <el-input v-model="keyword" placeholder="搜索标题/正文" style="width: 240px" clearable @keyup.enter="search" @clear="search" />
+      <el-input v-model="keyword" aria-label="搜索正文或主题" placeholder="搜索正文或主题" style="width: 240px" clearable @keyup.enter="search" @clear="search" />
       <el-checkbox v-model="mine" @change="search">仅看我的</el-checkbox>
       <div class="spacer" />
       <el-button @click="search">搜索</el-button>
@@ -59,10 +60,9 @@ function statusTag(s: ConsultationStatus): 'info' | 'warning' | 'success' | 'dan
     <el-table v-loading="loading" :data="list" style="width: 100%">
       <el-table-column label="#" width="60">
         <template #default="{ row }: { row: UnitConsultationSummary }">
-          <router-link
-            class="consultation-id-link"
-            :to="{ name: 'workbench-detail', params: { id: row.id } }"
-          >{{ row.id }}</router-link>
+          <router-link :to="{ name: 'workbench-detail', params: { id: row.id } }" class="detail-link">
+            {{ row.id }}
+          </router-link>
         </template>
       </el-table-column>
       <el-table-column label="类型" width="100">
@@ -76,8 +76,8 @@ function statusTag(s: ConsultationStatus): 'info' | 'warning' | 'success' | 'dan
           <el-tag :type="statusTag(row.status)">{{ (STATUS_LABELS as Record<string, string>)[row.status] ?? row.status }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="经办人" width="80">
-        <template #default="{ row }">{{ row.claimed ? '是' : '-' }}</template>
+      <el-table-column label="已认领" width="80">
+        <template #default="{ row }">{{ row.claimed ? '是' : '否' }}</template>
       </el-table-column>
       <el-table-column label="主题" width="120">
         <template #default="{ row }">{{ row.topic_name }}</template>
@@ -91,6 +91,13 @@ function statusTag(s: ConsultationStatus): 'info' | 'warning' | 'success' | 'dan
       <el-table-column label="提交时间" width="170">
         <template #default="{ row }">{{ row.created_at }}</template>
       </el-table-column>
+      <el-table-column label="操作" width="100" fixed="right">
+        <template #default="{ row }: { row: UnitConsultationSummary }">
+          <router-link :to="{ name: 'workbench-detail', params: { id: row.id } }" class="detail-link">
+            查看详情
+          </router-link>
+        </template>
+      </el-table-column>
     </el-table>
 
     <el-pagination
@@ -102,12 +109,12 @@ function statusTag(s: ConsultationStatus): 'info' | 'warning' | 'success' | 'dan
 </template>
 
 <style scoped>
-.consultation-id-link {
-  color: var(--el-color-primary);
+.detail-link {
+  color: #1d4ed8;
   text-decoration: none;
 }
 
-.consultation-id-link:hover {
-  color: var(--el-color-primary-light-3);
+.detail-link:hover {
+  text-decoration: underline;
 }
 </style>

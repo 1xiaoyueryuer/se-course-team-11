@@ -32,6 +32,7 @@ STATUSES = ("pending", "processing", "supervising", "closed", "cancelled")
 SENSITIVE_SOURCE_TYPES = ("public_content", "timeline_event", "final_reply")
 SENSITIVE_STATUSES = ("pending", "resolved", "ignored", "superseded")
 SENSITIVE_ACTIONS = ("redact", "restrict", "ignore")
+PRIVACY_STATUSES = ("pending", "approved", "rejected", "withdrawn")
 
 
 class Base(DeclarativeBase):
@@ -65,6 +66,9 @@ class Consultation(Base):
     visibility: Mapped[str] = mapped_column(String(16), nullable=False, default="restricted")
     identity_visible_to_unit: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True
+    )
+    identity_visible_to_students: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False
     )
     phone_included: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     phone_snapshot: Mapped[str | None] = mapped_column(String(32))
@@ -177,6 +181,8 @@ class ContactRecord(Base):
     recorder_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     method: Mapped[str] = mapped_column(String(16), nullable=False)
     result: Mapped[str] = mapped_column(Text, nullable=False)
+    # 公开版本；打码只改这里，内部 result 保留追溯。
+    public_result: Mapped[str | None] = mapped_column(Text)
     is_public: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -201,6 +207,8 @@ class Evaluation(Base):
     student_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     rating: Mapped[int] = mapped_column(SmallInteger, nullable=False)
     comment: Mapped[str | None] = mapped_column(Text)
+    # 公开版本；打码只改这里，内部 comment 保留追溯。
+    public_comment: Mapped[str | None] = mapped_column(Text)
     is_public: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -269,7 +277,7 @@ class PrivacyRequest(Base):
             name="ck_privacy_requests_type",
         ),
         CheckConstraint(
-            _in_list("status", ("pending", "approved", "rejected")),
+            _in_list("status", PRIVACY_STATUSES),
             name="ck_privacy_requests_status",
         ),
         CheckConstraint(

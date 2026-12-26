@@ -5,6 +5,7 @@ import { ElMessage } from 'element-plus'
 import { toApiError } from '@/api/client'
 import { listAdminConsultationImages, loadProtectedImage, redactAdminImage } from '@/api/images'
 import type { AdminConsultationImage, AdminConsultationImages } from '@/types/api'
+import { recognizeSensitiveRegions } from '@/utils/ocr'
 import { formatDateTime, REASON_MIN_LENGTH } from '@/utils/prompt'
 
 interface MaskRegion {
@@ -42,6 +43,9 @@ const regions = ref<MaskRegion[]>([])
 let dragging = false
 let dragStart: { x: number; y: number } | null = null
 let dragCurrent: { x: number; y: number } | null = null
+const ocrRunning = ref(false)
+const ocrMessage = ref('')
+let ocrRequestId = 0
 
 function clearPreviews(): void {
   for (const url of Object.values(previews.value)) {
@@ -96,11 +100,14 @@ async function load(): Promise<void> {
 
 function releaseMaskSource(): void {
   // 预览对象 URL 由页面统一管理，这里只释放画布引用与选区状态。
+  ocrRequestId += 1
   sourceImage = null
   regions.value = []
   dragging = false
   dragStart = null
   dragCurrent = null
+  ocrRunning.value = false
+  ocrMessage.value = ''
 }
 
 function redraw(): void {
@@ -209,6 +216,48 @@ function clearRegions(): void {
   redraw()
 }
 
+async function runOcrAutoLocate(): Promise<void> {
+  if (!sourceImage || maskDialog.loading || maskDialog.error || maskDialog.saving) return
+  const image = sourceImage
+  const requestId = ++ocrRequestId
+  ocrRunning.value = true
+  ocrMessage.value = '正在 OCR 识别图片文字并定位疑似敏感信息…'
+  try {
+    const outcome = await recognizeSensitiveRegions(image)
+    if (requestId !== ocrRequestId || !maskDialog.visible) return
+    const existing = new Set(
+      regions.value.map(
+        (region) =>
+          `${Math.round(region.x)}:${Math.round(region.y)}:${Math.round(region.width)}:${Math.round(region.height)}`,
+      ),
+    )
+    let added = 0
+    for (const region of outcome.regions) {
+      const key = `${Math.round(region.x)}:${Math.round(region.y)}:${Math.round(region.width)}:${Math.round(region.height)}`
+      if (existing.has(key)) continue
+      existing.add(key)
+      regions.value.push(region)
+      added += 1
+    }
+    if (outcome.regions.length === 0) {
+      ocrMessage.value = 'OCR 未识别到明显敏感文字，可手动框选需要遮挡的区域'
+    } else if (added > 0) {
+      ocrMessage.value = `OCR 自动定位到 ${outcome.regions.length} 处疑似敏感文字（${outcome.types.join('、')}），已加入遮挡区域，可继续手动调整`
+    } else {
+      ocrMessage.value = `OCR 已定位的 ${outcome.regions.length} 处区域已在遮挡列表中`
+    }
+    redraw()
+  } catch {
+    if (requestId === ocrRequestId) {
+      ocrMessage.value = 'OCR 自动定位失败，可手动框选需要遮挡的区域后继续'
+    }
+  } finally {
+    if (requestId === ocrRequestId) {
+      ocrRunning.value = false
+    }
+  }
+}
+
 async function openMask(consultationId: number, image: AdminConsultationImage): Promise<void> {
   releaseMaskSource()
   maskDialog.consultationId = consultationId
@@ -235,6 +284,7 @@ async function openMask(consultationId: number, image: AdminConsultationImage): 
       redraw()
     }
     maskDialog.loading = false
+    void runOcrAutoLocate()
   }
   img.onerror = () => {
     maskDialog.loading = false
@@ -255,7 +305,7 @@ async function submitMask(): Promise<void> {
   if (!maskDialog.image) return
   if (maskDialog.loading || maskDialog.error) return
   if (regions.value.length === 0) {
-    ElMessage.warning('请先在图片上拖动框选需要打马赛克的区域')
+    ElMessage.warning('请先等待 OCR 自动定位或手动拖动框选需要打马赛克的区域')
     return
   }
   if (maskDialog.reason.trim().length < REASON_MIN_LENGTH) {
@@ -269,6 +319,11 @@ async function submitMask(): Promise<void> {
     if (!blob) {
       maskDialog.saving = false
       ElMessage.error('生成遮挡副本失败')
+      return
+    }
+    if (blob.size > 1024 * 1024) {
+      maskDialog.saving = false
+      ElMessage.warning('遮挡副本超过 1MB，请缩小原图后重新打码')
       return
     }
     const file = new File([blob], `masked-${maskDialog.image?.image_id ?? 0}.png`, {
@@ -304,8 +359,8 @@ onUnmounted(() => {
 <template>
   <div class="image-redaction-panel">
     <p class="muted notice">
-      原图只允许提问学生本人、目标单位经办人与学校管理员查看；管理员可在系统内直接框选区域打马赛克，
-      生成的公开遮挡副本会替换公开版本，原图保留用于追溯。
+      原图只允许提问学生本人、目标单位经办人与学校管理员查看；打开打码弹窗时系统会先通过 OCR 自动定位疑似敏感文字区域，
+      管理员可继续手动框选或调整，确认后生成公开遮挡副本并替换公开版本，原图保留用于追溯。
     </p>
 
     <div class="toolbar">
@@ -423,13 +478,25 @@ onUnmounted(() => {
       @closed="onMaskClosed"
     >
       <p class="muted">
-        在下方原图上按住鼠标拖动框选需要遮挡的区域，系统会自动对框选区域打马赛克。确认后生成遮挡副本并保存为公开版本，原图保持不变。
+        OCR 会自动识别下方原图中的手机号、身份证号、学号／工号与邮箱并框出遮挡区域；你也可以按住鼠标拖动补充或调整选区。
+        系统只会对遮挡区域打马赛克，确认后生成公开副本并保存为公开版本，原图保持不变。
       </p>
       <div class="mask-toolbar">
+        <el-button
+          size="small"
+          type="primary"
+          plain
+          :loading="ocrRunning"
+          :disabled="maskDialog.loading || !!maskDialog.error || maskDialog.saving"
+          @click="runOcrAutoLocate"
+        >
+          OCR 自动定位
+        </el-button>
         <el-button size="small" :disabled="regions.length === 0" @click="undoRegion">撤销上一处</el-button>
         <el-button size="small" :disabled="regions.length === 0" @click="clearRegions">清空遮挡</el-button>
         <span class="muted">已框选 {{ regions.length }} 处</span>
       </div>
+      <div v-if="ocrRunning || ocrMessage" class="ocr-status">{{ ocrRunning ? '正在 OCR 识别…' : ocrMessage }}</div>
       <div v-if="maskDialog.loading" class="mask-loading">正在加载原图…</div>
       <el-alert v-else-if="maskDialog.error" :title="maskDialog.error" type="error" :closable="false" />
       <div v-show="!maskDialog.loading && !maskDialog.error" class="mask-canvas-wrap">
@@ -582,6 +649,13 @@ onUnmounted(() => {
   border: 1px solid #e4e7ed;
   border-radius: 6px;
   padding: 8px;
+}
+
+.ocr-status {
+  margin: -2px 0 10px;
+  color: #606266;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .mask-canvas {

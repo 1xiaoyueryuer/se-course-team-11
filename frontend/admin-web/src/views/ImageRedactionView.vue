@@ -102,8 +102,8 @@ function onFileChange(event: Event): void {
     dialog.file = null
     return
   }
-  if (file.size > 2 * 1024 * 1024) {
-    ElMessage.warning('图片不能超过 2MB')
+  if (file.size > 1024 * 1024) {
+    ElMessage.warning('图片不能超过 1MB')
     dialog.file = null
     return
   }

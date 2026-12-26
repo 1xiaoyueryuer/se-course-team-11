@@ -22,7 +22,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from notification_service.db import metadata
 
-MESSAGE_TYPES = ("consultation_closed", "supervision_timeout")
+MESSAGE_TYPES = ("consultation_closed", "supervision_timeout", "privacy_decided")
 
 
 class Base(DeclarativeBase):
@@ -33,7 +33,7 @@ class Message(Base):
     __tablename__ = "messages"
     __table_args__ = (
         CheckConstraint(
-            "message_type IN ('consultation_closed', 'supervision_timeout')",
+            "message_type IN ('consultation_closed', 'supervision_timeout', 'privacy_decided')",
             name="ck_messages_type",
         ),
         UniqueConstraint("dedup_key", name="uq_messages_dedup_key"),

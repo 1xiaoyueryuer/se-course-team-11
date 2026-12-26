@@ -59,6 +59,7 @@ onMounted(async () => {
   }
 })
 
+
 async function handleUpload(file: File): Promise<void> {
   uploading.value = true
   errorMessage.value = ''

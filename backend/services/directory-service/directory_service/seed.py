@@ -25,6 +25,7 @@ TOPICS_CSV = SEEDS_DIR / "topics.csv"
 UNIT_KINDS = {"department", "college"}
 
 
+
 def load_rows(path: Path) -> list[dict]:
     with path.open(encoding="utf-8", newline="") as handle:
         return [row for row in csv.DictReader(handle) if row.get("code")]

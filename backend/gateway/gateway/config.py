@@ -45,6 +45,7 @@ DOMAIN_PREFIXES: dict[str, tuple[str, ...]] = {
         "/api/v1/unit/consultations",
         "/api/v1/admin/consultations",
         "/api/v1/admin/sensitive-findings",
+        "/api/v1/admin/privacy-requests",
         "/api/v1/images",
         "/api/v1/faq",
         "/api/v1/privacy-requests",
@@ -104,6 +105,8 @@ class Settings(BaseSettings):
             "notification": self.notification_base_url,
             "analytics": self.analytics_base_url,
             "ai": self.ai_base_url,
+        }
+
         }
 
     @property

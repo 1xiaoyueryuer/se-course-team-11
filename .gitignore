@@ -33,3 +33,6 @@ __pycache__/
 *.sqlite3
 data/private/
 backend/uploads/
+
+# Generated OCR worker/wasm/traineddata assets copied from node_modules by Vite config
+frontend/admin-web/public/tesseract/

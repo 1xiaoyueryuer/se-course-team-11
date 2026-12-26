@@ -520,6 +520,8 @@ def test_progress_reply_and_public_version(
         assert "phone" not in jsonlib.dumps(event["payload"])
 
 
+
+
 def test_phone_snapshot_and_contact_rules(
     platform: Platform,
     student_one: str,
@@ -1085,6 +1087,268 @@ def test_privacy_redaction_and_visibility_change(
         get(platform, student_one, f"/api/v1/public/consultations/{visibility_target}").status_code
         == 404
     )
+
+
+def test_privacy_request_filter_requester_name_and_withdraw(
+    platform: Platform,
+    admin: str,
+    student_one: str,
+    student_two: str,
+    staff_a: str,
+    directory_context: dict,
+) -> None:
+    first = closed_public_consultation(platform, student_one, staff_a, directory_context)
+    second = closed_public_consultation(platform, student_one, staff_a, directory_context)
+    me = get(platform, student_one, "/api/v1/auth/me").json()
+    requester_name = me["display_name"]
+
+    first_request = post(
+        platform,
+        student_one,
+        "/api/v1/privacy-requests",
+        {
+            "consultation_id": first,
+            "request_type": "redact",
+            "reason": "第一条咨询申请打码用于校验过滤与撤回",
+        },
+    )
+    second_request = post(
+        platform,
+        student_one,
+        "/api/v1/privacy-requests",
+        {
+            "consultation_id": second,
+            "request_type": "visibility_change",
+            "reason": "第二条咨询申请转受限用于校验按咨询过滤",
+        },
+    )
+    assert first_request.status_code == 201, first_request.text
+    assert second_request.status_code == 201, second_request.text
+    assert first_request.json()["requester_name"] == requester_name
+    first_id = first_request.json()["id"]
+
+    filtered = get(
+        platform,
+        student_one,
+        f"/api/v1/privacy-requests?consultation_id={first}&page_size=100",
+    )
+    assert filtered.status_code == 200, filtered.text
+    filtered_body = filtered.json()
+    assert filtered_body["total"] == 1
+    assert {item["id"] for item in filtered_body["items"]} == {first_id}
+    assert filtered_body["items"][0]["requester_name"] == requester_name
+
+    admin_filtered = get(
+        platform,
+        admin,
+        f"/api/v1/privacy-requests?consultation_id={second}&page_size=100",
+    )
+    assert admin_filtered.status_code == 200, admin_filtered.text
+    assert admin_filtered.json()["total"] == 1
+    assert admin_filtered.json()["items"][0]["consultation_id"] == second
+    assert admin_filtered.json()["items"][0]["requester_name"] == requester_name
+
+    # 其他学生看不到且不能撤回别人的申请。
+    other_view = get(
+        platform,
+        student_two,
+        f"/api/v1/privacy-requests?consultation_id={first}&page_size=100",
+    )
+    assert other_view.json()["total"] == 0
+    other_withdraw = post(
+        platform, student_two, f"/api/v1/privacy-requests/{first_id}/withdraw"
+    )
+    assert other_withdraw.status_code == 404
+
+    withdrawn = post(
+        platform, student_one, f"/api/v1/privacy-requests/{first_id}/withdraw"
+    )
+    assert withdrawn.status_code == 200, withdrawn.text
+    assert withdrawn.json()["status"] == "withdrawn"
+    assert withdrawn.json()["decided_by"] is None
+    assert withdrawn.json()["decision_reason"] == "申请人主动撤回申请"
+    assert withdrawn.json()["requester_name"] == requester_name
+
+    repeat = post(
+        platform, student_one, f"/api/v1/privacy-requests/{first_id}/withdraw"
+    )
+    assert repeat.status_code == 409
+
+    admin_withdrawn = get(
+        platform, admin, "/api/v1/privacy-requests?status=withdrawn&page_size=100"
+    ).json()["items"]
+    assert any(item["id"] == first_id for item in admin_withdrawn)
+
+    # 撤回后释放入口，可以重新提交同一咨询的申请。
+    resubmitted = post(
+        platform,
+        student_one,
+        "/api/v1/privacy-requests",
+        {
+            "consultation_id": first,
+            "request_type": "redact",
+            "reason": "撤回后重新提交打码申请",
+        },
+    )
+    assert resubmitted.status_code == 201, resubmitted.text
+
+
+def test_privacy_redaction_preview_and_sync_progress_final_reply(
+    platform: Platform,
+    admin: str,
+    student_one: str,
+    staff_a: str,
+    directory_context: dict,
+) -> None:
+    phone = "13912345678"
+    consultation_id = submitted_id(
+        platform,
+        student_one,
+        directory_context,
+        visibility="public",
+        content=f"公开正文：宿舍空调故障，联系电话 {phone}，请尽快处理。",
+    )
+    assert post(platform, staff_a, f"/api/v1/consultations/{consultation_id}/claim").status_code == 200
+    progress = post(
+        platform,
+        staff_a,
+        f"/api/v1/consultations/{consultation_id}/progress",
+        {"content": f"阶段进展：已联系学生，电话 {phone}。"},
+    )
+    assert progress.status_code == 200, progress.text
+    reply = post(
+        platform,
+        staff_a,
+        f"/api/v1/consultations/{consultation_id}/final-reply",
+        {"content": f"最终答复：已处理完成，联系电话 {phone}。"},
+    )
+    assert reply.status_code == 200, reply.text
+
+    request = post(
+        platform,
+        student_one,
+        "/api/v1/privacy-requests",
+        {
+            "consultation_id": consultation_id,
+            "request_type": "redact",
+            "reason": "公开进展与最终答复仍包含联系电话",
+        },
+    )
+    assert request.status_code == 201, request.text
+    request_id = request.json()["id"]
+
+    preview_url = f"/api/v1/admin/privacy-requests/{request_id}/redaction-preview"
+    assert get(platform, student_one, preview_url).status_code == 403
+    preview = get(platform, admin, preview_url)
+    assert preview.status_code == 200, preview.text
+    preview_body = preview.json()
+    assert phone not in preview_body["public_content"]["suggested"]
+    assert len(preview_body["progress_events"]) == 1
+    progress_event_id = preview_body["progress_events"][0]["event_id"]
+    assert phone not in preview_body["progress_events"][0]["suggested"]
+    assert preview_body["final_reply"] is not None
+    assert phone not in preview_body["final_reply"]["suggested"]
+
+    redacted_content = "公开正文：宿舍设施已检修（联系方式已隐去）。"
+    redacted_progress = "阶段进展：已联系学生并确认上门时间。"
+    redacted_reply = "最终答复：已处理完成，联系方式已隐去。"
+    approved = patch(
+        platform,
+        admin,
+        f"/api/v1/privacy-requests/{request_id}",
+        {
+            "status": "approved",
+            "decision_reason": "同意同步遮挡公开正文、阶段进展与最终答复",
+            "redacted_content": redacted_content,
+            "redacted_progress": {str(progress_event_id): redacted_progress},
+            "redacted_final_reply": redacted_reply,
+        },
+    )
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["publication_action"] == "replaced"
+
+    public_body = get(
+        platform, student_one, f"/api/v1/public/consultations/{consultation_id}"
+    ).json()
+    assert public_body["question"] == redacted_content
+    assert public_body["answer"] == redacted_reply
+    progress_texts = [
+        event["text"] for event in public_body["events"] if event["event_type"] == "progress"
+    ]
+    assert redacted_progress in progress_texts
+    public_text = jsonlib.dumps(public_body, ensure_ascii=False)
+    assert phone not in public_text
+    assert public_body["redacted"] is True
+
+    staff_view = _unit_consultation(platform, staff_a, consultation_id)
+    assert phone in staff_view["content"]
+    staff_progress = [
+        event for event in staff_view["events"] if event["event_type"] == "progress"
+    ]
+    assert any(phone in (event["body"] or "") for event in staff_progress)
+    assert any(event["public_body"] == redacted_progress for event in staff_progress)
+
+    privacy_events = [
+        event
+        for event in outbox_events(platform, consultation_id)
+        if event["event_type"] == "consultation.privacy_decided.v1"
+    ]
+    assert privacy_events
+    payload = privacy_events[-1]["payload"]
+    assert payload["request_id"] == request_id
+    assert payload["decision_status"] == "approved"
+    assert payload["requester_id"] == get(platform, student_one, "/api/v1/auth/me").json()["user_id"]
+    assert phone not in jsonlib.dumps(payload, ensure_ascii=False)
+
+    # 未显式提供进展／最终答复时，后端按敏感模式自动遮挡公开文本。
+    auto_id = submitted_id(
+        platform, student_one, directory_context, visibility="public"
+    )
+    assert post(platform, staff_a, f"/api/v1/consultations/{auto_id}/claim").status_code == 200
+    assert (
+        post(
+            platform,
+            staff_a,
+            f"/api/v1/consultations/{auto_id}/progress",
+            {"content": f"自动遮挡进展：电话 {phone}。"},
+        ).status_code
+        == 200
+    )
+    assert (
+        post(
+            platform,
+            staff_a,
+            f"/api/v1/consultations/{auto_id}/final-reply",
+            {"content": f"自动遮挡最终答复：电话 {phone}。"},
+        ).status_code
+        == 200
+    )
+    auto_request = post(
+        platform,
+        student_one,
+        "/api/v1/privacy-requests",
+        {
+            "consultation_id": auto_id,
+            "request_type": "redact",
+            "reason": "验证未提供进展和答复文本时自动遮挡",
+        },
+    )
+    assert auto_request.status_code == 201, auto_request.text
+    auto_approved = patch(
+        platform,
+        admin,
+        f"/api/v1/privacy-requests/{auto_request.json()['id']}",
+        {
+            "status": "approved",
+            "decision_reason": "同意自动遮挡全部公开敏感文字",
+            "redacted_content": "自动遮挡后的公开正文。",
+        },
+    )
+    assert auto_approved.status_code == 200, auto_approved.text
+    auto_public = get(
+        platform, student_one, f"/api/v1/public/consultations/{auto_id}"
+    ).json()
+    assert phone not in jsonlib.dumps(auto_public, ensure_ascii=False)
 
 
 def test_internal_projection_only_for_public_closed(

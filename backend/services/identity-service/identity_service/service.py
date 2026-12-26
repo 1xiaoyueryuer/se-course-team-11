@@ -677,6 +677,18 @@ def active_admins(session: Session) -> ProjectionListOut:
     )
 
 
+def projections_by_ids(session: Session, *, user_ids: list[int]) -> ProjectionListOut:
+    """按 ID 批量读取最小投影，供其他服务在列表页补齐姓名，避免逐条 N+1 调用。"""
+
+    unique_ids = list(dict.fromkeys(user_ids))
+    if not unique_ids:
+        return ProjectionListOut(items=[], count=0)
+    users = session.scalars(select(User).where(User.id.in_(unique_ids))).all()
+    by_id = {user.id: user for user in users}
+    items = [projection_view(by_id[user_id]) for user_id in unique_ids if user_id in by_id]
+    return ProjectionListOut(items=items, count=len(items))
+
+
 def phone_projection(session: Session, *, user_id: int) -> PhoneOut:
     """内部接口专用：返回预留电话本人值，仅供咨询在“带入电话”时保存快照。"""
 

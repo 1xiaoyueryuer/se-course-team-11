@@ -78,6 +78,8 @@ def test_seeded_units_are_listed_in_stable_order(platform: Platform, student: st
     assert {item["source"] for item in body["items"]} == {"simulation_snapshot"}
 
 
+
+
 def test_unit_filters_and_pagination(platform: Platform, student: str) -> None:
     page = httpx.get(
         f"{platform.gateway_url}/api/v1/units?page=2&page_size=10",
@@ -150,6 +152,8 @@ def test_calendar_default_weekend_rule(platform: Platform, student: str) -> None
     flags = {day["date"]: day["is_workday"] for day in body["days"]}
     assert flags["2026-03-07"] is False and flags["2026-03-08"] is False
     assert flags["2026-03-02"] is True
+
+
 
 
 def test_admin_sets_holiday_and_shift_workday(platform: Platform, student: str, admin: str) -> None:
@@ -361,6 +365,8 @@ def test_update_unit_and_no_op_is_conflict(platform: Platform, admin: str) -> No
         timeout=15,
     )
     assert no_change.status_code == 409
+
+
 
 
 def test_disable_hides_unit_from_default_list(platform: Platform, admin: str, student: str) -> None:

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
 
 import { newIdempotencyKey, toApiError } from '@/api/client'
@@ -15,7 +15,11 @@ import {
   fetchMyConsultation,
   updateConsultation,
 } from '@/api/consultation'
-import { createPrivacyRequest, listPrivacyRequests } from '@/api/privacy'
+import {
+  createPrivacyRequest,
+  listPrivacyRequests,
+  withdrawPrivacyRequest,
+} from '@/api/privacy'
 import type {
   ConsultationDetail,
   PrivacyRequest,
@@ -67,6 +71,7 @@ const PRIVACY_STATUS_LABELS: Record<string, string> = {
   pending: '待审批',
   approved: '已通过',
   rejected: '已驳回',
+  withdrawn: '已撤回',
 }
 
 const canEdit = computed(() => detail.value?.status === 'pending' && !detail.value?.claimed)
@@ -133,8 +138,12 @@ async function loadDetail(): Promise<void> {
 
 async function loadPrivacyRequests(): Promise<void> {
   try {
-    const page = await listPrivacyRequests({ page: 1, page_size: 100 })
-    privacyRequests.value = page.items.filter((item) => item.consultation_id === id)
+    const page = await listPrivacyRequests({
+      consultation_id: id,
+      page: 1,
+      page_size: 100,
+    })
+    privacyRequests.value = page.items
   } catch (error) {
     ElMessage.error(toApiError(error).message)
   }
@@ -174,6 +183,27 @@ async function submitPrivacyRequest(): Promise<void> {
     if (apiError.status === 409) await loadPrivacyRequests()
   } finally {
     privacySaving.value = false
+  }
+}
+
+async function handleWithdrawPrivacy(row: PrivacyRequest): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      `确定撤回隐私处理申请 #${row.id} 吗？撤回后可重新提交申请。`,
+      '撤回隐私申请',
+      { type: 'warning', confirmButtonText: '撤回申请', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  try {
+    await withdrawPrivacyRequest(row.id, newIdempotencyKey())
+    ElMessage.success('隐私处理申请已撤回')
+    await loadPrivacyRequests()
+  } catch (error) {
+    const apiError = toApiError(error)
+    ElMessage.error(apiError.message)
+    if (apiError.status === 409) await loadPrivacyRequests()
   }
 }
 
@@ -421,6 +451,19 @@ async function handleEdit(): Promise<void> {
           <el-table-column label="审批意见" min-width="180">
             <template #default="{ row }: { row: PrivacyRequest }">
               <span v-if="row.decision_reason">{{ row.decision_reason }}</span>
+              <span v-else class="muted">—</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="110">
+            <template #default="{ row }: { row: PrivacyRequest }">
+              <el-button
+                v-if="row.status === 'pending'"
+                link
+                type="warning"
+                @click="handleWithdrawPrivacy(row)"
+              >
+                撤回申请
+              </el-button>
               <span v-else class="muted">—</span>
             </template>
           </el-table-column>

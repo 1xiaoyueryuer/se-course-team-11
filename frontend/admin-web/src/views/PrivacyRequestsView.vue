@@ -6,6 +6,7 @@ import { toApiError } from '@/api/client'
 import {
   decidePrivacyRequest,
   fetchPrivacyPublicText,
+  fetchPrivacyRedactionPreview,
   listPrivacyRequests,
   type PrivacyDecisionBody,
 } from '@/api/privacy'
@@ -21,6 +22,13 @@ const STATUS_LABELS: Record<string, string> = {
   pending: '待审批',
   approved: '已通过',
   rejected: '已驳回',
+  withdrawn: '已撤回',
+}
+
+interface ProgressDraft {
+  eventId: number
+  current: string
+  text: string
 }
 
 const query = reactive({
@@ -40,6 +48,9 @@ const decisionForm = reactive({
   status: 'approved' as 'approved' | 'rejected',
   decisionReason: '',
   redactedContent: '',
+  redactedFinalReply: '',
+  hasFinalReply: false,
+  progressItems: [] as ProgressDraft[],
   loadingPublicText: false,
   publicTextError: '',
   submitting: false,
@@ -63,7 +74,7 @@ const decisionHint = computed(() => {
     return '驳回后不会修改公开内容或可见范围，驳回原因会保留在申请记录中。'
   }
   if (decisionForm.request?.request_type === 'redact') {
-    return '通过后，系统会用你填写的遮挡后正文更新公开版本，内部原文保持不变，并记录时间线与公开版本变更事件。'
+    return '通过后，系统会用你填写的遮挡后文本更新公开正文，并同步公开阶段进展与最终答复；内部原文保持不变，并记录前后值与公开版本变更事件。'
   }
   return '通过后，该咨询将转为受限可见并从公开大厅移除，并发布公开版本变更事件。'
 })
@@ -74,6 +85,18 @@ const decisionValid = computed(() => {
   if (needsRedactedContent.value) {
     const contentLength = decisionForm.redactedContent.trim().length
     if (contentLength < 1 || contentLength > 1000) return false
+    if (
+      decisionForm.progressItems.some((item) => {
+        const length = item.text.trim().length
+        return length < 1 || length > 2000
+      })
+    ) {
+      return false
+    }
+    if (decisionForm.hasFinalReply) {
+      const length = decisionForm.redactedFinalReply.trim().length
+      if (length < 1 || length > 2000) return false
+    }
   }
   return !decisionForm.submitting
 })
@@ -128,6 +151,9 @@ function openDecision(row: PrivacyRequest, status: 'approved' | 'rejected'): voi
     status,
     decisionReason: '',
     redactedContent: '',
+    redactedFinalReply: '',
+    hasFinalReply: false,
+    progressItems: [],
     loadingPublicText: false,
     publicTextError: '',
     submitting: false,
@@ -143,13 +169,31 @@ async function loadPublicText(row: PrivacyRequest): Promise<void> {
   decisionForm.loadingPublicText = true
   decisionForm.publicTextError = ''
   try {
-    const text = await fetchPrivacyPublicText(row.consultation_id)
-    if (decisionForm.request?.id === row.id) {
-      decisionForm.redactedContent = text
-    }
+    const preview = await fetchPrivacyRedactionPreview(row.id)
+    if (decisionForm.request?.id !== row.id) return
+    decisionForm.redactedContent =
+      preview.public_content.suggested || preview.public_content.current
+    decisionForm.hasFinalReply = preview.final_reply !== null
+    decisionForm.redactedFinalReply = preview.final_reply
+      ? preview.final_reply.suggested || preview.final_reply.current
+      : ''
+    decisionForm.progressItems = preview.progress_events.map((item) => ({
+      eventId: item.event_id,
+      current: item.current,
+      text: item.suggested || item.current,
+    }))
   } catch (error) {
-    if (decisionForm.request?.id === row.id) {
-      decisionForm.publicTextError = `无法自动加载当前公开正文：${toApiError(error).message}，请手动填写`
+    if (decisionForm.request?.id !== row.id) return
+    try {
+      const text = await fetchPrivacyPublicText(row.consultation_id)
+      if (decisionForm.request?.id === row.id) {
+        decisionForm.redactedContent = text
+        decisionForm.publicTextError = `无法加载打码预览：${toApiError(error).message}；已加载当前公开正文，阶段进展与最终答复将在提交时按敏感模式自动遮挡`
+      }
+    } catch (fallbackError) {
+      if (decisionForm.request?.id === row.id) {
+        decisionForm.publicTextError = `无法自动加载当前公开正文：${toApiError(fallbackError).message}，请手动填写`
+      }
     }
   } finally {
     if (decisionForm.request?.id === row.id) {
@@ -169,6 +213,14 @@ async function submitDecision(): Promise<void> {
     }
     if (needsRedactedContent.value) {
       body.redacted_content = decisionForm.redactedContent.trim()
+      if (decisionForm.progressItems.length > 0) {
+        body.redacted_progress = Object.fromEntries(
+          decisionForm.progressItems.map((item) => [item.eventId, item.text.trim()]),
+        )
+      }
+      if (decisionForm.hasFinalReply) {
+        body.redacted_final_reply = decisionForm.redactedFinalReply.trim()
+      }
     }
     await decidePrivacyRequest(decisionForm.request.id, body)
     const request = decisionForm.request
@@ -206,6 +258,7 @@ async function submitDecision(): Promise<void> {
         <el-option label="待审批" value="pending" />
         <el-option label="已通过" value="approved" />
         <el-option label="已驳回" value="rejected" />
+        <el-option label="已撤回" value="withdrawn" />
       </el-select>
       <span class="muted">共 {{ total }} 条申请</span>
       <div class="spacer" />
@@ -234,9 +287,12 @@ async function submitDecision(): Promise<void> {
           </router-link>
         </template>
       </el-table-column>
-      <el-table-column label="申请人" width="130">
+      <el-table-column label="申请人" width="170">
         <template #default="{ row }: { row: PrivacyRequest }">
-          {{ roleLabel(row.requester_role) }} #{{ row.requester_id }}
+          <div class="applicant-name">{{ row.requester_name ?? '—' }}</div>
+          <div class="muted applicant-meta">
+            {{ roleLabel(row.requester_role) }} #{{ row.requester_id }}
+          </div>
         </template>
       </el-table-column>
       <el-table-column label="申请类型" width="130">
@@ -325,8 +381,8 @@ async function submitDecision(): Promise<void> {
           查看咨询 #{{ decisionForm.request.consultation_id }}
         </router-link>
         <span class="muted">
-          ｜申请人：{{ roleLabel(decisionForm.request.requester_role) }}
-          #{{ decisionForm.request.requester_id }}
+          ｜申请人：{{ decisionForm.request.requester_name ?? '—' }}（{{ roleLabel(decisionForm.request.requester_role) }}
+          #{{ decisionForm.request.requester_id }}）
           ｜申请原因：{{ decisionForm.request.reason }}
         </span>
       </div>
@@ -349,9 +405,41 @@ async function submitDecision(): Promise<void> {
             placeholder="请填写遮挡后的公开正文，最多 1000 字"
           />
           <div v-if="decisionForm.loadingPublicText" class="muted loading-tip">
-            正在加载当前公开正文…
+            正在加载公开正文、阶段进展与最终答复…
           </div>
         </el-form-item>
+        <template v-if="needsRedactedContent && !decisionForm.loadingPublicText">
+          <el-form-item
+            v-for="item in decisionForm.progressItems"
+            :key="item.eventId"
+            :label="`遮挡后的公开阶段进展 #${item.eventId}（1-2000 字）`"
+          >
+            <el-input
+              v-model="item.text"
+              type="textarea"
+              :rows="3"
+              maxlength="2000"
+              show-word-limit
+              placeholder="请填写遮挡后的公开阶段进展"
+            />
+          </el-form-item>
+          <el-form-item v-if="decisionForm.hasFinalReply" label="遮挡后的最终答复（1-2000 字）">
+            <el-input
+              v-model="decisionForm.redactedFinalReply"
+              type="textarea"
+              :rows="4"
+              maxlength="2000"
+              show-word-limit
+              placeholder="请填写遮挡后的最终答复"
+            />
+          </el-form-item>
+          <p
+            v-if="decisionForm.progressItems.length === 0 && !decisionForm.hasFinalReply"
+            class="muted loading-tip"
+          >
+            该咨询暂无公开阶段进展或最终答复，仅需更新公开正文。
+          </p>
+        </template>
         <el-form-item
           :label="decisionForm.status === 'approved' ? '审批意见' : '驳回原因'"
           required
@@ -421,6 +509,15 @@ async function submitDecision(): Promise<void> {
 .decision-target {
   margin-bottom: 12px;
   line-height: 1.7;
+}
+
+.applicant-name {
+  line-height: 1.4;
+}
+
+.applicant-meta {
+  margin-top: 2px;
+  font-size: 12px;
 }
 
 .loading-tip {

@@ -78,6 +78,8 @@ SERVICES: tuple[tuple[str, str, str, str], ...] = (
 DOMAINS = tuple(name for name, _, _, _ in SERVICES)
 
 
+
+
 @dataclass
 class Platform:
     """测试期间可用的平台入口与凭据。"""

@@ -1,7 +1,12 @@
 /** 敏感信息提示与隐私申请管理接口（仅学校管理员）。 */
 
 import { http, newIdempotencyKey, withIdempotencyKey } from '@/api/client'
-import type { Page, PrivacyRequest, SensitiveFinding } from '@/types/api'
+import type {
+  Page,
+  PrivacyRedactionPreview,
+  PrivacyRequest,
+  SensitiveFinding,
+} from '@/types/api'
 
 export interface SensitiveDecisionResult {
   finding: SensitiveFinding
@@ -73,6 +78,8 @@ export interface PrivacyDecisionBody {
   status: 'approved' | 'rejected'
   decision_reason: string
   redacted_content?: string
+  redacted_progress?: Record<number, string>
+  redacted_final_reply?: string
 }
 
 export interface PrivacyDecisionResult {
@@ -84,6 +91,7 @@ export async function listPrivacyRequests(params: {
   page?: number
   page_size?: number
   status?: string
+  consultation_id?: number
 }): Promise<Page<PrivacyRequest>> {
   const { data } = await http.get<Page<PrivacyRequest>>('/api/v1/privacy-requests', {
     params,
@@ -103,7 +111,17 @@ export async function decidePrivacyRequest(
   return data
 }
 
-/** 读取咨询当前公开正文，供管理员批准打码时预填与编辑。 */
+/** 批准打码前读取公开正文、阶段进展与最终答复的当前值及建议遮挡文本。 */
+export async function fetchPrivacyRedactionPreview(
+  requestId: number,
+): Promise<PrivacyRedactionPreview> {
+  const { data } = await http.get<PrivacyRedactionPreview>(
+    `/api/v1/admin/privacy-requests/${requestId}/redaction-preview`,
+  )
+  return data
+}
+
+/** 读取咨询当前公开正文，供打码预览失败时兜底填写。 */
 export async function fetchPrivacyPublicText(consultationId: number): Promise<string> {
   const { data } = await http.get<{ question: string }>(
     `/api/v1/public/consultations/${consultationId}`,

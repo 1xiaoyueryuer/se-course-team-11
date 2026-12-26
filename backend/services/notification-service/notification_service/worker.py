@@ -28,6 +28,7 @@ SUPERVISION_TASK = "supervision_timeout"
 CLOSED_EVENT_TYPES = frozenset(
     {"consultation.replied.v1", "consultation.closed.v1"}
 )
+PRIVACY_DECIDED_EVENT = "consultation.privacy_decided.v1"
 MAX_ERROR_LENGTH = 1000
 
 
@@ -422,6 +423,38 @@ def _process_outbox(
                         "可前往“我的咨询”查看。"
                     ),
                     dedup_key=f"consultation-closed:{consultation_id}:{closed_key}",
+                )
+            elif (
+                event_type == PRIVACY_DECIDED_EVENT
+                and payload.get("requester_id") is not None
+                and payload.get("decision_status") in ("approved", "rejected")
+            ):
+                consultation_id = int(
+                    payload.get("consultation_id") or event.get("aggregate_id")
+                )
+                requester_id = int(payload["requester_id"])
+                requester_role = str(payload.get("requester_role") or "student")
+                request_id = payload.get("request_id") or event_id
+                approved = payload["decision_status"] == "approved"
+                type_label = (
+                    "申请打码"
+                    if payload.get("request_type") == "redact"
+                    else "转为受限可见"
+                )
+                _insert_message(
+                    session,
+                    recipient_user_id=requester_id,
+                    recipient_role=requester_role,
+                    message_type="privacy_decided",
+                    consultation_id=consultation_id,
+                    supervision_id=None,
+                    title="隐私申请已通过" if approved else "隐私申请已驳回",
+                    body=(
+                        f"你对咨询 #{consultation_id} 的{type_label}申请"
+                        f"{'已通过' if approved else '已被驳回'}，"
+                        "可前往咨询详情查看审批意见。"
+                    ),
+                    dedup_key=f"privacy-decided:{request_id}",
                 )
             session.execute(
                 pg_insert(models.ProcessedEvent)

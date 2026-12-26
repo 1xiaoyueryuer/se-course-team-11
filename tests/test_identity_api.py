@@ -192,6 +192,17 @@ def test_student_updates_own_identity_category_from_profile(platform: Platform) 
     updated = httpx.patch(
         f"{platform.gateway_url}/api/v1/auth/me",
         headers=auth(token),
+        timeout=15,
+    )
+    assert updated.status_code == 200, updated.text
+    me = httpx.get(f"{platform.gateway_url}/api/v1/auth/me", headers=auth(token), timeout=15)
+
+        bad = httpx.patch(
+            f"{platform.gateway_url}/api/v1/auth/me",
+            headers=auth(token),
+            timeout=15,
+        )
+        assert bad.status_code == 422, bad.text
         json={"identity_category": "硕士研究生"},
         timeout=15,
     )
@@ -227,6 +238,7 @@ def test_student_updates_own_identity_category_from_profile(platform: Platform) 
     )
     assert forbidden.status_code == 403
     assert forbidden.json()["code"] == "FORBIDDEN_ROLE"
+
 
 
 @pytest.mark.parametrize("username", ["student01", "staff01"])
@@ -612,6 +624,32 @@ def test_internal_projection_needs_token_and_hides_phone(platform: Platform) -> 
         f"{platform.gateway_url}/internal/users/2/projection", timeout=15
     )
     assert via_gateway.status_code == 404
+
+    headers = {"X-Internal-Token": "integration-test-internal-token"}
+    batch = httpx.get(
+        f"{platform.url('identity')}/internal/users/projections",
+        params={"ids": "2,2,999999"},
+        headers=headers,
+        timeout=15,
+    )
+    assert batch.status_code == 200, batch.text
+    batch_body = batch.json()
+    assert batch_body["count"] == 1
+    assert batch_body["items"][0]["user_id"] == 2
+    assert batch_body["items"][0]["display_name"]
+    assert all("phone" not in item for item in batch_body["items"])
+    assert "password" not in batch.text
+    assert httpx.get(
+        f"{platform.url('identity')}/internal/users/projections",
+        params={"ids": "2"},
+        timeout=15,
+    ).status_code == 401
+    assert httpx.get(
+        f"{platform.url('identity')}/internal/users/projections",
+        params={"ids": "bad"},
+        headers=headers,
+        timeout=15,
+    ).status_code == 422
 
 
 def test_no_self_registration_endpoint(platform: Platform) -> None:

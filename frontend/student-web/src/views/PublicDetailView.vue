@@ -50,7 +50,6 @@ onMounted(async () => {
         <el-descriptions-item label="主题">{{ detail.topic_name }}</el-descriptions-item>
         <el-descriptions-item label="受理单位">{{ detail.unit_name }}</el-descriptions-item>
         <el-descriptions-item label="办结时间">{{ detail.closed_at ?? '-' }}</el-descriptions-item>
-        <el-descriptions-item label="提问学生">{{ detail.author_name ?? '匿名' }}</el-descriptions-item>
       </el-descriptions>
 
       <el-card shadow="never" style="margin-bottom: 16px">

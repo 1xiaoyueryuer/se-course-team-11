@@ -414,24 +414,6 @@ def _student_identity(identity: InternalClient, student_id: int) -> dict | None:
     return data
 
 
-def _public_author_name(
-    identity: InternalClient, student_id: int, enabled: bool
-) -> str | None:
-    """对其他学生实名显示的姓名快照：关闭为 None；开启时取 identity 姓名，不伪造姓名。"""
-
-    if not enabled:
-        return None
-    projection = _student_identity(identity, student_id) or {}
-    display_name = projection.get("display_name")
-    if not display_name:
-        raise AppError(
-            ErrorCode.VALIDATION_FAILED,
-            "无法获取学生姓名，不能开启实名显示",
-            field_errors={"show_real_name_to_students": "未获取到实名姓名"},
-        )
-    return str(display_name)
-
-
 def _student_phone(identity: InternalClient, student_id: int) -> str | None:
     data = identity.request("GET", f"/internal/users/{student_id}/phone", expected_status=(200, 404))
     if not isinstance(data, dict) or "user_id" not in data:
@@ -1034,8 +1016,6 @@ def detail_view(
             "content": consultation.content,
             "public_content": consultation.public_content,
             "identity_visible_to_unit": consultation.identity_visible_to_unit,
-            "show_real_name_to_students": consultation.show_real_name_to_students,
-            "author_name": consultation.public_author_name,
             "phone_included": consultation.phone_included,
             "final_reply": consultation.final_reply,
             "claimed_at": _iso(consultation.claimed_at),
@@ -1105,11 +1085,6 @@ def public_view(
         "unit_id": consultation.unit_id,
         "unit_name": consultation.unit_name,
         "question": consultation.public_content,
-        "author_name": (
-            consultation.public_author_name
-            if consultation.show_real_name_to_students
-            else None
-        ),
         "answer": consultation.final_reply,
         "closed_at": _iso(consultation.closed_at),
         "created_at": _iso(consultation.created_at),
@@ -1383,9 +1358,6 @@ def create_consultation(
                 "账号未预留电话，无法带入",
                 field_errors={"phone_included": "账号未预留电话"},
             )
-    public_author_name = _public_author_name(
-        identity, actor.id, payload.show_real_name_to_students
-    )
     consultation = models.Consultation(
         type=payload.type,
         topic_id=topic["topic_id"],
@@ -1397,8 +1369,6 @@ def create_consultation(
         public_content=payload.content,
         visibility=payload.visibility,
         identity_visible_to_unit=payload.identity_visible_to_unit,
-        show_real_name_to_students=payload.show_real_name_to_students,
-        public_author_name=public_author_name,
         phone_included=payload.phone_included,
         phone_snapshot=phone,
         status=PENDING,
@@ -1422,7 +1392,6 @@ def create_consultation(
         payload={
             "visibility": payload.visibility,
             "identity_visible_to_unit": payload.identity_visible_to_unit,
-            "show_real_name_to_students": payload.show_real_name_to_students,
             "phone_included": payload.phone_included,
         },
     )
@@ -1471,11 +1440,6 @@ def update_consultation(
         consultation.visibility = payload.visibility
     if payload.identity_visible_to_unit is not None:
         consultation.identity_visible_to_unit = payload.identity_visible_to_unit
-    if payload.show_real_name_to_students is not None:
-        consultation.public_author_name = _public_author_name(
-            identity, actor.id, payload.show_real_name_to_students
-        )
-        consultation.show_real_name_to_students = payload.show_real_name_to_students
     if payload.image_ids is not None:
         _replace_images(
             session,

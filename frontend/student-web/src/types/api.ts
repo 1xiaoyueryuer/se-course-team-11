@@ -123,8 +123,6 @@ export interface ConsultationDetail extends ConsultationSummary {
   content: string
   public_content: string
   identity_visible_to_unit: boolean
-  show_real_name_to_students: boolean
-  author_name: string | null
   phone_included: boolean
   phone: string | null
   final_reply: string | null
@@ -148,7 +146,6 @@ export interface PublicConsultation {
   unit_id: number
   unit_name: string
   question: string
-  author_name: string | null
   answer: string | null
   closed_at: string | null
   created_at: string

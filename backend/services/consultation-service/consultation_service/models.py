@@ -66,10 +66,6 @@ class Consultation(Base):
     identity_visible_to_unit: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True
     )
-    show_real_name_to_students: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=False
-    )
-    public_author_name: Mapped[str | None] = mapped_column(String(64))
     phone_included: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     phone_snapshot: Mapped[str | None] = mapped_column(String(32))
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")

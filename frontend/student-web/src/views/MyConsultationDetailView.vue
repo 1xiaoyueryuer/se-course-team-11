@@ -50,7 +50,6 @@ const rectSaving = ref(false)
 
 const editVisible = ref(false)
 const editContent = ref('')
-const editShowRealNameToStudents = ref(false)
 const editSaving = ref(false)
 
 const privacyRequests = ref<PrivacyRequest[]>([])
@@ -283,7 +282,6 @@ async function handleEdit(): Promise<void> {
     detail.value = await updateConsultation(detail.value.id, {
       content: editContent.value,
       image_ids: detail.value.images.map((img) => img.image_id),
-      show_real_name_to_students: editShowRealNameToStudents.value,
     })
     editVisible.value = false
     ElMessage.success('已更新')
@@ -312,7 +310,6 @@ async function handleEdit(): Promise<void> {
         <el-descriptions-item label="主题">{{ detail.topic_name }}</el-descriptions-item>
         <el-descriptions-item label="受理单位">{{ detail.unit_name }}</el-descriptions-item>
         <el-descriptions-item label="公开范围">{{ detail.visibility === 'public' ? '公开' : '受限' }}</el-descriptions-item>
-        <el-descriptions-item label="对其他学生">{{ detail.show_real_name_to_students ? '实名显示姓名' : '隐藏姓名' }}</el-descriptions-item>
         <el-descriptions-item label="提交时间">{{ detail.created_at }}</el-descriptions-item>
         <el-descriptions-item label="版本">{{ detail.row_version }}</el-descriptions-item>
       </el-descriptions>
@@ -340,14 +337,11 @@ async function handleEdit(): Promise<void> {
       </div>
 
       <div v-if="canEdit && !editVisible" style="margin-bottom: 16px">
-        <el-button @click="editContent = detail.content; editShowRealNameToStudents = detail.show_real_name_to_students; editVisible = true">编辑咨询</el-button>
+        <el-button @click="editContent = detail.content; editVisible = true">编辑咨询</el-button>
       </div>
 
       <div v-if="editVisible" style="margin-bottom: 16px">
         <el-input v-model="editContent" type="textarea" :rows="4" maxlength="1000" show-word-limit />
-        <div style="margin-top: 8px">
-          <el-checkbox v-model="editShowRealNameToStudents">对其他学生实名显示我的姓名（不显示学号和电话）</el-checkbox>
-        </div>
         <el-button style="margin-top: 8px" type="primary" :loading="editSaving" @click="handleEdit">保存</el-button>
         <el-button @click="editVisible = false">取消</el-button>
       </div>

@@ -27,7 +27,6 @@ const unitId = ref<number | null>(null)
 const content = ref('')
 const visibility = ref<Visibility>('public')
 const identityVisibleToUnit = ref(false)
-const showRealNameToStudents = ref(false)
 const phoneIncluded = ref(false)
 const confirmVisibility = ref(false)
 
@@ -129,7 +128,6 @@ async function submit(): Promise<void> {
         image_ids: imageIds.value,
         visibility: visibility.value,
         identity_visible_to_unit: identityVisibleToUnit.value,
-        show_real_name_to_students: showRealNameToStudents.value,
         phone_included: phoneIncluded.value,
         confirm_visibility: true,
       },
@@ -225,28 +223,13 @@ async function submit(): Promise<void> {
           <el-radio value="public">公开</el-radio>
           <el-radio value="restricted">仅限受理单位</el-radio>
         </el-radio-group>
-        <div class="muted">
-          公开咨询办结后将进入公开大厅；{{
-            showRealNameToStudents
-              ? '公开详情将展示你实名显示的姓名，学号与电话仍隐藏。'
-              : '公开版本会隐去姓名、学号与电话。'
-          }}
-        </div>
+        <div class="muted">公开咨询办结后将进入公开大厅；公开版本会隐去姓名、学号与电话。</div>
       </el-form-item>
 
       <el-form-item>
         <el-checkbox v-model="identityVisibleToUnit">
           向受理单位展示我的真实身份（姓名、学号、学院）
         </el-checkbox>
-      </el-form-item>
-
-      <el-form-item>
-        <div>
-          <el-checkbox v-model="showRealNameToStudents">
-            对其他学生实名显示我的姓名（不显示学号和电话）
-          </el-checkbox>
-          <div class="muted">默认对其他学生隐藏姓名；勾选后公开咨询办结进入公开大厅时将展示你的姓名。</div>
-        </div>
       </el-form-item>
 
       <el-form-item v-if="hasPhone">

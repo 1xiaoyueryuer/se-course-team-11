@@ -3,8 +3,9 @@ import { onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 
 import { toApiError } from '@/api/client'
+import { fetchTopics, fetchUnits } from '@/api/directory'
 import { fetchPublicConsultations } from '@/api/public'
-import type { Page, PublicConsultation } from '@/types/api'
+import type { Page, PublicConsultation, Topic, Unit } from '@/types/api'
 
 const TYPES: Record<string, string> = {
   consultation: '事务咨询',
@@ -20,11 +21,28 @@ const pageSize = ref(20)
 const tab = ref<'all' | 'faq'>('all')
 const keyword = ref('')
 const type = ref('')
+const topicId = ref<number | null>(null)
+const unitId = ref<number | null>(null)
+const topics = ref<Topic[]>([])
+const units = ref<Unit[]>([])
 const loading = ref(false)
 
 onMounted(async () => {
-  await loadPage()
+  await Promise.all([loadPage(), loadFilters()])
 })
+
+async function loadFilters(): Promise<void> {
+  try {
+    const [topicPage, unitPage] = await Promise.all([
+      fetchTopics(),
+      fetchUnits(),
+    ])
+    topics.value = topicPage.items.filter((item) => item.is_active)
+    units.value = unitPage.items.filter((item) => item.is_active)
+  } catch (error) {
+    ElMessage.error(`筛选项加载失败：${toApiError(error).message}`)
+  }
+}
 
 async function loadPage(): Promise<void> {
   loading.value = true
@@ -35,6 +53,8 @@ async function loadPage(): Promise<void> {
       tab: tab.value,
       keyword: keyword.value || undefined,
       type: type.value || undefined,
+      topic_id: topicId.value ?? undefined,
+      unit_id: unitId.value ?? undefined,
     })
     list.value = result.items
     total.value = result.total
@@ -63,13 +83,44 @@ function pageChanged(): void {
         <el-radio-button value="all">全部</el-radio-button>
         <el-radio-button value="faq">常见问题</el-radio-button>
       </el-radio-group>
-      <el-select v-model="type" style="width: 140px" clearable @change="search">
+      <el-select
+        v-model="type"
+        clearable
+        placeholder="全部类型"
+        style="width: 140px"
+        @change="search"
+      >
         <el-option
           v-for="(label, key) in TYPES"
           :key="key"
           :label="label"
           :value="key"
         />
+      </el-select>
+      <el-select
+        v-model="topicId"
+        clearable
+        filterable
+        placeholder="全部主题"
+        style="width: 180px"
+        @change="search"
+      >
+        <el-option
+          v-for="topic in topics"
+          :key="topic.id"
+          :label="`${topic.code}｜${topic.name}`"
+          :value="topic.id"
+        />
+      </el-select>
+      <el-select
+        v-model="unitId"
+        clearable
+        filterable
+        placeholder="全部单位"
+        style="width: 180px"
+        @change="search"
+      >
+        <el-option v-for="unit in units" :key="unit.id" :label="unit.name" :value="unit.id" />
       </el-select>
       <el-input
         v-model="keyword"
@@ -82,7 +133,12 @@ function pageChanged(): void {
       <el-button @click="search">搜索</el-button>
     </div>
 
-    <el-table v-loading="loading" :data="list" style="width: 100%">
+    <el-table
+      v-loading="loading"
+      :data="list"
+      empty-text="未找到符合条件的公开咨询"
+      style="width: 100%"
+    >
       <el-table-column label="#" width="60">
         <template #default="{ row }: { row: PublicConsultation }">
           <el-link type="primary" :href="`#/public/${row.id}`">{{ row.id }}</el-link>

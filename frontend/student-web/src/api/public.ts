@@ -10,6 +10,7 @@ export async function fetchPublicConsultations(params: {
   keyword?: string
   type?: string
   topic_id?: number
+  unit_id?: number
 }): Promise<Page<PublicConsultation>> {
   const { data } = await http.get<Page<PublicConsultation>>('/api/v1/public/consultations', {
     params,

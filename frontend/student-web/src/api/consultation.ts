@@ -16,6 +16,7 @@ export interface CreateConsultationPayload {
   image_ids: number[]
   visibility: string
   identity_visible_to_unit: boolean
+  show_real_name_to_students?: boolean
   phone_included: boolean
   confirm_visibility: true
 }
@@ -26,6 +27,7 @@ export interface UpdateConsultationPayload {
   image_ids: number[]
   visibility?: string
   identity_visible_to_unit?: boolean
+  show_real_name_to_students?: boolean
   phone_included?: boolean
 }
 

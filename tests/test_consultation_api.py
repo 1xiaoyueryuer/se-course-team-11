@@ -785,6 +785,65 @@ def test_rectification_loop_and_confirm_resolved(
     )
 
 
+def test_unit_proactive_rectification_keeps_closed_status(
+    platform: Platform, student_one: str, staff_a: str, staff_a2: str, directory_context: dict
+) -> None:
+    """ST-10：部门主动追加整改保持已办结；学生反馈未解决仍回到处理中。"""
+    consultation_id = closed_public_consultation(platform, student_one, staff_a, directory_context)
+    detail = get(platform, staff_a, f"/api/v1/unit/consultations/{consultation_id}").json()
+    assert detail["status"] == "closed"
+
+    assert (
+        post(
+            platform,
+            staff_a2,
+            f"/api/v1/consultations/{consultation_id}/rectifications",
+            {"description": "非当前经办人不应提交单位主动整改。"},
+        ).status_code
+        == 403
+    )
+
+    stale = post(
+        platform,
+        staff_a,
+        f"/api/v1/consultations/{consultation_id}/rectifications",
+        {"description": "过期版本应被拒绝。", "expected_version": detail["row_version"] + 1},
+    )
+    assert stale.status_code == 409
+
+    response = httpx.post(
+        f"{platform.gateway_url}/api/v1/consultations/{consultation_id}/rectifications",
+        headers={
+            **auth(staff_a),
+            "Idempotency-Key": f"rectify-unit-{uuid.uuid4().hex}",
+        },
+        json={
+            "description": "已补充巡检记录并加装防滑垫，后续每周复查。",
+            "expected_version": detail["row_version"],
+        },
+        timeout=15,
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["status"] == "closed"
+    assert response.json()["round"] == 1
+
+    updated = get(platform, staff_a, f"/api/v1/unit/consultations/{consultation_id}").json()
+    assert updated["status"] == "closed"
+    assert updated["closed_at"] is not None
+    assert updated["rectifications"][-1]["initiator"] == "unit"
+    assert updated["rectifications"][-1]["description"] == "已补充巡检记录并加装防滑垫，后续每周复查。"
+    assert any(event["event_type"] == "rectification" for event in updated["events"])
+
+    unresolved = post(
+        platform,
+        student_one,
+        f"/api/v1/consultations/{consultation_id}/rectifications",
+        {"description": "现场仍有问题，需要再次处理。"},
+    )
+    assert unresolved.status_code == 201, unresolved.text
+    assert unresolved.json()["status"] == "processing"
+
+
 def test_supplement_request_and_withdraw_reply(
     platform: Platform, student_one: str, staff_a: str, directory_context: dict
 ) -> None:

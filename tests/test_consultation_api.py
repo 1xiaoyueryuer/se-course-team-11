@@ -596,6 +596,82 @@ def test_phone_snapshot_and_contact_rules(
     )
 
 
+def test_owner_sees_public_and_non_public_contact_results_in_detail_and_timeline(
+    platform: Platform,
+    student_one: str,
+    staff_a: str,
+    student_two: str,
+    directory_context: dict,
+) -> None:
+    cid = submitted_id(
+        platform,
+        student_one,
+        directory_context,
+        visibility="public",
+        phone_included=True,
+        identity_visible_to_unit=True,
+    )
+    assert post(platform, staff_a, f"/api/v1/consultations/{cid}/claim").status_code == 200
+    private_result = "非公开联系结果：已通过短信单独告知办理进度。"
+    public_result = "公开联系结果：已电话与学生约定上门检修时间。"
+    private_contact = post(
+        platform,
+        staff_a,
+        f"/api/v1/consultations/{cid}/contact-records",
+        {"method": "sms", "result": private_result, "is_public": False},
+    )
+    assert private_contact.status_code == 201, private_contact.text
+    public_contact = post(
+        platform,
+        staff_a,
+        f"/api/v1/consultations/{cid}/contact-records",
+        {"method": "phone", "result": public_result, "is_public": True},
+    )
+    assert public_contact.status_code == 201, public_contact.text
+
+    owner_resp = get(platform, student_one, f"/api/v1/me/consultations/{cid}")
+    assert owner_resp.status_code == 200
+    owner = owner_resp.json()
+    assert [r["method"] for r in owner["contact_records"]] == ["sms", "phone"]
+    assert [r["result"] for r in owner["contact_records"]] == [private_result, public_result]
+    assert [r["is_public"] for r in owner["contact_records"]] == [False, True]
+    for record in owner["contact_records"]:
+        assert set(record) == {"id", "method", "result", "is_public", "created_at"}
+    assert "13900000001" not in jsonlib.dumps(owner["contact_records"], ensure_ascii=False)
+
+    contact_events = [e for e in owner["events"] if e["event_type"] == "contact_record"]
+    assert len(contact_events) == 2
+    assert [e["text"] for e in contact_events] == [private_result, public_result]
+    assert [e["method"] for e in contact_events] == ["sms", "phone"]
+    assert [e["is_public"] for e in contact_events] == [False, True]
+    assert "13900000001" not in jsonlib.dumps(contact_events, ensure_ascii=False)
+
+    # 非本人学生仍不能通过我的咨询详情看到联系结果（404 不泄露存在）。
+    assert get(platform, student_two, f"/api/v1/me/consultations/{cid}").status_code == 404
+
+    # 公开咨询办结后，公开详情只含公开联系结果与公开联系事件，不含非公开内容与电话。
+    reply = post(
+        platform,
+        staff_a,
+        f"/api/v1/consultations/{cid}/final-reply",
+        {"content": "已按约定完成检修，空调恢复正常制冷。"},
+    )
+    assert reply.status_code == 200, reply.text
+    public_resp = get(platform, student_two, f"/api/v1/public/consultations/{cid}")
+    assert public_resp.status_code == 200
+    public = public_resp.json()
+    assert len(public["contact_records"]) == 1
+    assert public["contact_records"][0]["method"] == "phone"
+    assert public["contact_records"][0]["result"] == public_result
+    assert public["contact_records"][0]["is_public"] is True
+    public_contact_events = [e for e in public["events"] if e["event_type"] == "contact_record"]
+    assert len(public_contact_events) == 1
+    assert public_contact_events[0]["text"] == public_result
+    public_blob = jsonlib.dumps(public, ensure_ascii=False)
+    assert private_result not in public_blob
+    assert "13900000001" not in public_blob
+
+
 def test_evaluation_once_and_follow_up(
     platform: Platform, student_one: str, student_two: str, staff_a: str, directory_context: dict
 ) -> None:
@@ -707,6 +783,65 @@ def test_rectification_loop_and_confirm_resolved(
         ).status_code
         == 404
     )
+
+
+def test_unit_proactive_rectification_keeps_closed_status(
+    platform: Platform, student_one: str, staff_a: str, staff_a2: str, directory_context: dict
+) -> None:
+    """ST-10：部门主动追加整改保持已办结；学生反馈未解决仍回到处理中。"""
+    consultation_id = closed_public_consultation(platform, student_one, staff_a, directory_context)
+    detail = get(platform, staff_a, f"/api/v1/unit/consultations/{consultation_id}").json()
+    assert detail["status"] == "closed"
+
+    assert (
+        post(
+            platform,
+            staff_a2,
+            f"/api/v1/consultations/{consultation_id}/rectifications",
+            {"description": "非当前经办人不应提交单位主动整改。"},
+        ).status_code
+        == 403
+    )
+
+    stale = post(
+        platform,
+        staff_a,
+        f"/api/v1/consultations/{consultation_id}/rectifications",
+        {"description": "过期版本应被拒绝。", "expected_version": detail["row_version"] + 1},
+    )
+    assert stale.status_code == 409
+
+    response = httpx.post(
+        f"{platform.gateway_url}/api/v1/consultations/{consultation_id}/rectifications",
+        headers={
+            **auth(staff_a),
+            "Idempotency-Key": f"rectify-unit-{uuid.uuid4().hex}",
+        },
+        json={
+            "description": "已补充巡检记录并加装防滑垫，后续每周复查。",
+            "expected_version": detail["row_version"],
+        },
+        timeout=15,
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["status"] == "closed"
+    assert response.json()["round"] == 1
+
+    updated = get(platform, staff_a, f"/api/v1/unit/consultations/{consultation_id}").json()
+    assert updated["status"] == "closed"
+    assert updated["closed_at"] is not None
+    assert updated["rectifications"][-1]["initiator"] == "unit"
+    assert updated["rectifications"][-1]["description"] == "已补充巡检记录并加装防滑垫，后续每周复查。"
+    assert any(event["event_type"] == "rectification" for event in updated["events"])
+
+    unresolved = post(
+        platform,
+        student_one,
+        f"/api/v1/consultations/{consultation_id}/rectifications",
+        {"description": "现场仍有问题，需要再次处理。"},
+    )
+    assert unresolved.status_code == 201, unresolved.text
+    assert unresolved.json()["status"] == "processing"
 
 
 def test_supplement_request_and_withdraw_reply(

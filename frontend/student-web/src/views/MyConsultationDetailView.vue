@@ -15,7 +15,13 @@ import {
   fetchMyConsultation,
   updateConsultation,
 } from '@/api/consultation'
-import type { ConsultationDetail, TimelineEvent } from '@/types/api'
+import { createPrivacyRequest, listPrivacyRequests } from '@/api/privacy'
+import type {
+  ConsultationDetail,
+  PrivacyRequest,
+  PrivacyRequestType,
+  TimelineEvent,
+} from '@/types/api'
 
 const route = useRoute()
 const router = useRouter()
@@ -46,7 +52,37 @@ const editVisible = ref(false)
 const editContent = ref('')
 const editSaving = ref(false)
 
+const privacyRequests = ref<PrivacyRequest[]>([])
+const privacyVisible = ref(false)
+const privacyType = ref<PrivacyRequestType>('redact')
+const privacyReason = ref('')
+const privacySaving = ref(false)
+
+const PRIVACY_TYPE_LABELS: Record<string, string> = {
+  redact: '申请打码',
+  visibility_change: '转为受限可见',
+}
+
+const PRIVACY_STATUS_LABELS: Record<string, string> = {
+  pending: '待审批',
+  approved: '已通过',
+  rejected: '已驳回',
+}
+
 const canEdit = computed(() => detail.value?.status === 'pending' && !detail.value?.claimed)
+const canRequestPrivacy = computed(
+  () => !!detail.value && detail.value.status === 'closed' && detail.value.visibility === 'public',
+)
+const hasPendingPrivacy = computed(() =>
+  privacyRequests.value.some((request) => request.status === 'pending'),
+)
+
+function privacyStatusTag(status: string): 'warning' | 'success' | 'danger' | 'info' {
+  if (status === 'pending') return 'warning'
+  if (status === 'approved') return 'success'
+  if (status === 'rejected') return 'danger'
+  return 'info'
+}
 const canCancel = computed(() => detail.value?.status === 'pending')
 const canAddMessage = computed(() => detail.value && detail.value.status !== 'cancelled')
 const canEvaluate = computed(() => {
@@ -79,6 +115,14 @@ const statusLabel: Record<string, string> = {
   cancelled: '已取消',
 }
 
+const contactMethodLabel: Record<string, string> = {
+  phone: '电话',
+  sms: '短信',
+  email: '邮件',
+  onsite: '现场',
+  other: '其他',
+}
+
 onMounted(async () => {
   await loadDetail()
 })
@@ -87,10 +131,57 @@ async function loadDetail(): Promise<void> {
   loading.value = true
   try {
     detail.value = await fetchMyConsultation(id)
+    await loadPrivacyRequests()
   } catch (error) {
     ElMessage.error(toApiError(error).message)
   } finally {
     loading.value = false
+  }
+}
+
+async function loadPrivacyRequests(): Promise<void> {
+  try {
+    const page = await listPrivacyRequests({ page: 1, page_size: 100 })
+    privacyRequests.value = page.items.filter((item) => item.consultation_id === id)
+  } catch (error) {
+    ElMessage.error(toApiError(error).message)
+  }
+}
+
+function openPrivacyDialog(): void {
+  if (!canRequestPrivacy.value || hasPendingPrivacy.value) return
+  privacyType.value = 'redact'
+  privacyReason.value = ''
+  privacyVisible.value = true
+}
+
+async function submitPrivacyRequest(): Promise<void> {
+  if (!detail.value) return
+  const reason = privacyReason.value.trim()
+  if (reason.length < 4) {
+    ElMessage.warning('申请原因至少 4 个字')
+    return
+  }
+  privacySaving.value = true
+  try {
+    await createPrivacyRequest(
+      {
+        consultation_id: detail.value.id,
+        request_type: privacyType.value,
+        reason,
+      },
+      newIdempotencyKey(),
+    )
+    privacyVisible.value = false
+    privacyReason.value = ''
+    ElMessage.success('隐私处理申请已提交，等待管理员审批')
+    await loadPrivacyRequests()
+  } catch (error) {
+    const apiError = toApiError(error)
+    ElMessage.error(apiError.message)
+    if (apiError.status === 409) await loadPrivacyRequests()
+  } finally {
+    privacySaving.value = false
   }
 }
 
@@ -268,6 +359,13 @@ async function handleEdit(): Promise<void> {
             <template v-else-if="event.event_type === 'claimed'">✅ 已认领</template>
             <template v-else-if="event.event_type === 'closed'">🏁 已办结</template>
             <template v-else-if="event.event_type === 'cancelled'">❌ 已取消</template>
+            <template v-else-if="event.event_type === 'contact_record'">
+              📞 联系结果
+              <el-tag v-if="event.method" size="small" style="margin-left: 6px">
+                {{ contactMethodLabel[event.method] ?? event.method }}
+              </el-tag>
+              <el-tag v-if="event.is_public === false" size="small" type="info" style="margin-left: 4px">非公开</el-tag>
+            </template>
             <template v-else>{{ event.event_type }}</template>
             <div v-if="event.text" style="margin-top: 4px; color: #606266">{{ event.text }}</div>
             <div v-if="event.reason" class="muted">原因：{{ event.reason }}</div>
@@ -281,6 +379,81 @@ async function handleEdit(): Promise<void> {
           <div style="white-space: pre-wrap">{{ detail.final_reply }}</div>
         </el-card>
       </template>
+
+      <el-card
+        v-if="canRequestPrivacy || privacyRequests.length"
+        shadow="never"
+        style="margin-bottom: 16px"
+      >
+        <template #header>
+          <div class="privacy-card-header">
+            <span>隐私处理申请</span>
+            <el-button
+              v-if="canRequestPrivacy"
+              type="warning"
+              plain
+              size="small"
+              :disabled="hasPendingPrivacy"
+              @click="openPrivacyDialog"
+            >
+              申请隐私处理
+            </el-button>
+          </div>
+        </template>
+        <p v-if="canRequestPrivacy" class="muted privacy-tip">
+          已办结且公开的咨询如包含不宜公开展示的信息，可申请打码或转为受限可见，需管理员审批后生效。
+        </p>
+        <el-alert
+          v-if="hasPendingPrivacy"
+          title="已有待审批的隐私处理申请，请等待管理员处理。"
+          type="warning"
+          :closable="false"
+          show-icon
+          style="margin-bottom: 12px"
+        />
+        <el-table v-if="privacyRequests.length" :data="privacyRequests" size="small" border>
+          <el-table-column label="编号" width="70">
+            <template #default="{ row }: { row: PrivacyRequest }">#{{ row.id }}</template>
+          </el-table-column>
+          <el-table-column label="申请类型" width="130">
+            <template #default="{ row }: { row: PrivacyRequest }">
+              {{ PRIVACY_TYPE_LABELS[row.request_type] ?? row.request_type }}
+            </template>
+          </el-table-column>
+          <el-table-column prop="reason" label="申请原因" min-width="180" />
+          <el-table-column label="状态" width="90">
+            <template #default="{ row }: { row: PrivacyRequest }">
+              <el-tag :type="privacyStatusTag(row.status)">
+                {{ PRIVACY_STATUS_LABELS[row.status] ?? row.status }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="提交时间" width="170">
+            <template #default="{ row }: { row: PrivacyRequest }">
+              {{ row.created_at }}
+            </template>
+          </el-table-column>
+          <el-table-column label="审批意见" min-width="180">
+            <template #default="{ row }: { row: PrivacyRequest }">
+              <span v-if="row.decision_reason">{{ row.decision_reason }}</span>
+              <span v-else class="muted">—</span>
+            </template>
+          </el-table-column>
+        </el-table>
+        <div v-else class="muted">暂无隐私处理申请</div>
+      </el-card>
+
+      <el-card v-if="detail.contact_records.length" shadow="never" style="margin-bottom: 16px">
+        <template #header>联系结果</template>
+        <div v-for="record in detail.contact_records" :key="record.id" style="margin-bottom: 10px">
+          <el-tag size="small">{{ contactMethodLabel[record.method] ?? record.method }}</el-tag>
+          <el-tag size="small" :type="record.is_public ? 'success' : 'info'" style="margin-left: 6px">
+            {{ record.is_public ? '公开' : '非公开' }}
+          </el-tag>
+          <div style="margin-top: 4px; white-space: pre-wrap">{{ record.result }}</div>
+          <div class="muted" style="font-size: 12px; margin-top: 2px">{{ record.created_at }}</div>
+        </div>
+      </el-card>
 
       <el-card v-if="detail.evaluations.length" shadow="never" style="margin-bottom: 16px">
         <template #header>评价</template>
@@ -366,6 +539,46 @@ async function handleEdit(): Promise<void> {
         </div>
       </el-card>
 
+      <el-dialog v-model="privacyVisible" title="申请隐私处理" width="560px">
+        <p class="muted privacy-tip">仅已办结且公开的咨询可以申请隐私处理，管理员审批通过后生效。</p>
+        <el-form label-position="top">
+          <el-form-item label="申请类型" required>
+            <el-radio-group v-model="privacyType">
+              <el-radio value="redact">申请打码</el-radio>
+              <el-radio value="visibility_change">转为受限可见</el-radio>
+            </el-radio-group>
+          </el-form-item>
+          <p class="muted privacy-tip">
+            {{
+              privacyType === 'redact'
+                ? '打码后由管理员填写遮挡后的公开正文，内部原文保持不变。'
+                : '转为受限可见后，该咨询将从公开大厅移除，仅授权角色可见。'
+            }}
+          </p>
+          <el-form-item label="申请原因（4-200 字）" required>
+            <el-input
+              v-model="privacyReason"
+              type="textarea"
+              :rows="4"
+              maxlength="200"
+              show-word-limit
+              placeholder="请说明需要处理的内容及原因，至少 4 个字"
+            />
+          </el-form-item>
+        </el-form>
+        <template #footer>
+          <el-button @click="privacyVisible = false">取消</el-button>
+          <el-button
+            type="primary"
+            :loading="privacySaving"
+            :disabled="privacyReason.trim().length < 4"
+            @click="submitPrivacyRequest"
+          >
+            提交申请
+          </el-button>
+        </template>
+      </el-dialog>
+
       <div>
         <el-button @click="router.back">返回</el-button>
       </div>
@@ -374,6 +587,19 @@ async function handleEdit(): Promise<void> {
 </template>
 
 <style scoped>
+.privacy-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.privacy-tip {
+  margin: 0 0 8px;
+  line-height: 1.6;
+}
+
 .form-action-row {
   display: flex;
   align-items: center;

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, reactive, ref } from 'vue'
+import { nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 
 import { toApiError } from '@/api/client'
@@ -7,22 +7,41 @@ import { listAdminConsultationImages, loadProtectedImage, redactAdminImage } fro
 import type { AdminConsultationImage, AdminConsultationImages } from '@/types/api'
 import { formatDateTime, REASON_MIN_LENGTH } from '@/utils/prompt'
 
+interface MaskRegion {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
 const items = ref<AdminConsultationImages[]>([])
 const total = ref(0)
 const loading = ref(false)
 const query = reactive({ page: 1, page_size: 20 })
 const previews = ref<Record<string, string>>({})
-const fileInput = ref<HTMLInputElement | null>(null)
 
-const dialog = reactive({
+const previewDialog = reactive({
+  visible: false,
+  title: '',
+  url: '',
+})
+
+const maskDialog = reactive({
   visible: false,
   consultationId: 0,
   image: null as AdminConsultationImage | null,
-  file: null as File | null,
-  preview: '',
   reason: '',
   saving: false,
+  loading: false,
+  error: '',
 })
+
+const canvasRef = ref<HTMLCanvasElement | null>(null)
+let sourceImage: HTMLImageElement | null = null
+const regions = ref<MaskRegion[]>([])
+let dragging = false
+let dragStart: { x: number; y: number } | null = null
+let dragCurrent: { x: number; y: number } | null = null
 
 function clearPreviews(): void {
   for (const url of Object.values(previews.value)) {
@@ -31,11 +50,11 @@ function clearPreviews(): void {
   previews.value = {}
 }
 
-function cleanupDialogPreview(): void {
-  if (dialog.preview) {
-    URL.revokeObjectURL(dialog.preview)
-    dialog.preview = ''
-  }
+function openPreview(title: string, url: string | undefined): void {
+  if (!url) return
+  previewDialog.title = title
+  previewDialog.url = url
+  previewDialog.visible = true
 }
 
 async function load(): Promise<void> {
@@ -75,87 +94,218 @@ async function load(): Promise<void> {
   }
 }
 
-function openRedact(consultationId: number, image: AdminConsultationImage): void {
-  cleanupDialogPreview()
-  dialog.consultationId = consultationId
-  dialog.image = image
-  dialog.file = null
-  dialog.reason = ''
-  dialog.visible = true
+function releaseMaskSource(): void {
+  // 预览对象 URL 由页面统一管理，这里只释放画布引用与选区状态。
+  sourceImage = null
+  regions.value = []
+  dragging = false
+  dragStart = null
+  dragCurrent = null
 }
 
-function chooseFile(): void {
-  fileInput.value?.click()
+function redraw(): void {
+  const canvas = canvasRef.value
+  if (!canvas || !sourceImage) return
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return
+  ctx.clearRect(0, 0, canvas.width, canvas.height)
+  ctx.drawImage(sourceImage, 0, 0, canvas.width, canvas.height)
+  for (const region of regions.value) {
+    applyMosaic(ctx, region)
+  }
+  if (dragStart && dragCurrent) {
+    const x = Math.min(dragStart.x, dragCurrent.x)
+    const y = Math.min(dragStart.y, dragCurrent.y)
+    const width = Math.abs(dragCurrent.x - dragStart.x)
+    const height = Math.abs(dragCurrent.y - dragStart.y)
+    ctx.strokeStyle = '#e6a23c'
+    ctx.lineWidth = Math.max(2, Math.round(canvas.width / 400))
+    ctx.setLineDash([6, 4])
+    ctx.strokeRect(x, y, width, height)
+    ctx.setLineDash([])
+  }
 }
 
-function onFileChange(event: Event): void {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0] ?? null
-  cleanupDialogPreview()
-  input.value = ''
-  if (!file) {
-    dialog.file = null
-    return
-  }
-  if (!['image/jpeg', 'image/png'].includes(file.type)) {
-    ElMessage.warning('只支持 JPG／PNG 图片')
-    dialog.file = null
-    return
-  }
-  if (file.size > 2 * 1024 * 1024) {
-    ElMessage.warning('图片不能超过 2MB')
-    dialog.file = null
-    return
-  }
-  dialog.file = file
-  dialog.preview = URL.createObjectURL(file)
+function applyMosaic(ctx: CanvasRenderingContext2D, region: MaskRegion): void {
+  const width = Math.max(1, Math.round(region.width))
+  const height = Math.max(1, Math.round(region.height))
+  if (width < 2 || height < 2) return
+  const block = 16
+  const cols = Math.max(1, Math.ceil(width / block))
+  const rows = Math.max(1, Math.ceil(height / block))
+  const temp = document.createElement('canvas')
+  temp.width = cols
+  temp.height = rows
+  const tempCtx = temp.getContext('2d')
+  if (!tempCtx) return
+  tempCtx.imageSmoothingEnabled = true
+  tempCtx.drawImage(ctx.canvas, region.x, region.y, width, height, 0, 0, cols, rows)
+  ctx.imageSmoothingEnabled = false
+  ctx.drawImage(temp, 0, 0, cols, rows, region.x, region.y, width, height)
+  ctx.imageSmoothingEnabled = true
 }
 
-async function submitRedact(): Promise<void> {
-  if (!dialog.image) return
-  if (!dialog.file) {
-    ElMessage.warning('请选择遮挡后的公开图片副本')
+function canvasPoint(event: PointerEvent): { x: number; y: number } | null {
+  const canvas = canvasRef.value
+  if (!canvas) return null
+  const rect = canvas.getBoundingClientRect()
+  if (!rect.width || !rect.height) return null
+  const x = ((event.clientX - rect.left) * canvas.width) / rect.width
+  const y = ((event.clientY - rect.top) * canvas.height) / rect.height
+  return {
+    x: Math.max(0, Math.min(canvas.width, x)),
+    y: Math.max(0, Math.min(canvas.height, y)),
+  }
+}
+
+function onPointerDown(event: PointerEvent): void {
+  if (maskDialog.loading || maskDialog.saving) return
+  const point = canvasPoint(event)
+  if (!point) return
+  dragging = true
+  dragStart = point
+  dragCurrent = point
+  try {
+    canvasRef.value?.setPointerCapture(event.pointerId)
+  } catch {
+    // 指针捕获不可用时仍可通过普通拖动事件绘制
+  }
+  redraw()
+}
+
+function onPointerMove(event: PointerEvent): void {
+  if (!dragging) return
+  const point = canvasPoint(event)
+  if (!point) return
+  dragCurrent = point
+  redraw()
+}
+
+function onPointerUp(event: PointerEvent): void {
+  if (!dragging) return
+  dragging = false
+  const point = canvasPoint(event) ?? dragCurrent
+  if (dragStart && point) {
+    const x = Math.min(dragStart.x, point.x)
+    const y = Math.min(dragStart.y, point.y)
+    const width = Math.abs(point.x - dragStart.x)
+    const height = Math.abs(point.y - dragStart.y)
+    if (width >= 4 && height >= 4) {
+      regions.value.push({ x, y, width, height })
+    }
+  }
+  dragStart = null
+  dragCurrent = null
+  redraw()
+}
+
+function undoRegion(): void {
+  regions.value.pop()
+  redraw()
+}
+
+function clearRegions(): void {
+  regions.value = []
+  redraw()
+}
+
+async function openMask(consultationId: number, image: AdminConsultationImage): Promise<void> {
+  releaseMaskSource()
+  maskDialog.consultationId = consultationId
+  maskDialog.image = image
+  maskDialog.reason = ''
+  maskDialog.error = ''
+  maskDialog.saving = false
+  maskDialog.loading = true
+  maskDialog.visible = true
+  await nextTick()
+  const url = previews.value[`${image.image_id}:orig`]
+  if (!url) {
+    maskDialog.loading = false
+    maskDialog.error = '原图加载失败，无法进行图片打码'
     return
   }
-  if (dialog.reason.trim().length < REASON_MIN_LENGTH) {
+  const img = new Image()
+  img.onload = () => {
+    sourceImage = img
+    const canvas = canvasRef.value
+    if (canvas) {
+      canvas.width = img.naturalWidth
+      canvas.height = img.naturalHeight
+      redraw()
+    }
+    maskDialog.loading = false
+  }
+  img.onerror = () => {
+    maskDialog.loading = false
+    maskDialog.error = '原图加载失败，无法进行图片打码'
+  }
+  img.src = url
+}
+
+function closeMask(): void {
+  maskDialog.visible = false
+}
+
+function onMaskClosed(): void {
+  releaseMaskSource()
+}
+
+async function submitMask(): Promise<void> {
+  if (!maskDialog.image) return
+  if (maskDialog.loading || maskDialog.error) return
+  if (regions.value.length === 0) {
+    ElMessage.warning('请先在图片上拖动框选需要打马赛克的区域')
+    return
+  }
+  if (maskDialog.reason.trim().length < REASON_MIN_LENGTH) {
     ElMessage.warning(`原因至少 ${REASON_MIN_LENGTH} 个字`)
     return
   }
-  dialog.saving = true
-  try {
-    await redactAdminImage(
-      dialog.consultationId,
-      dialog.image.image_id,
-      dialog.file,
-      dialog.reason.trim(),
-    )
-    ElMessage.success('已保存公开遮挡副本，原图保持不变')
-    dialog.visible = false
-    await load()
-  } catch (error) {
-    ElMessage.error(toApiError(error).message)
-  } finally {
-    dialog.saving = false
-  }
-}
-
-function onDialogClosed(): void {
-  cleanupDialogPreview()
+  const canvas = canvasRef.value
+  if (!canvas) return
+  maskDialog.saving = true
+  canvas.toBlob((blob) => {
+    if (!blob) {
+      maskDialog.saving = false
+      ElMessage.error('生成遮挡副本失败')
+      return
+    }
+    const file = new File([blob], `masked-${maskDialog.image?.image_id ?? 0}.png`, {
+      type: 'image/png',
+    })
+    void (async () => {
+      try {
+        await redactAdminImage(
+          maskDialog.consultationId,
+          maskDialog.image?.image_id ?? 0,
+          file,
+          maskDialog.reason.trim(),
+        )
+        ElMessage.success('已生成遮挡副本并保存为公开版本，原图保持不变')
+        maskDialog.visible = false
+        await load()
+      } catch (error) {
+        ElMessage.error(toApiError(error).message)
+      } finally {
+        maskDialog.saving = false
+      }
+    })()
+  }, 'image/png')
 }
 
 onMounted(load)
 onUnmounted(() => {
   clearPreviews()
-  cleanupDialogPreview()
+  releaseMaskSource()
 })
 </script>
 
 <template>
-  <div class="page-card">
-    <h2>图片打码</h2>
+  <div class="image-redaction-panel">
     <p class="muted notice">
-      原图只允许提问学生本人、目标单位经办人与学校管理员查看；管理员上传遮挡后的公开副本后，
-      公开大厅只会返回公开副本，原图保留用于追溯。
+      原图只允许提问学生本人、目标单位经办人与学校管理员查看；管理员可在系统内直接框选区域打马赛克，
+      生成的公开遮挡副本会替换公开版本，原图保留用于追溯。
     </p>
 
     <div class="toolbar">
@@ -186,22 +336,47 @@ onUnmounted(() => {
         <div v-for="image in group.images" :key="image.image_id" class="image-item">
           <div class="image-columns">
             <div class="image-column">
-              <div class="column-label">原图（仅授权角色可见）</div>
+              <div class="column-header">
+                <span class="column-label">原图（仅授权角色可见）</span>
+                <el-button
+                  link
+                  type="primary"
+                  size="small"
+                  :disabled="!previews[`${image.image_id}:orig`]"
+                  @click="openPreview('查看原图', previews[`${image.image_id}:orig`])"
+                >
+                  查看原图
+                </el-button>
+              </div>
               <img
                 v-if="previews[`${image.image_id}:orig`]"
                 :src="previews[`${image.image_id}:orig`]"
-                class="image-preview"
+                class="image-preview clickable"
                 alt="原图"
+                @click="openPreview('查看原图', previews[`${image.image_id}:orig`])"
               />
               <div v-else class="image-empty">原图预览加载中或不可用</div>
             </div>
             <div class="image-column">
-              <div class="column-label">当前公开版本</div>
+              <div class="column-header">
+                <span class="column-label">当前公开版本</span>
+                <el-button
+                  v-if="image.public_url"
+                  link
+                  type="primary"
+                  size="small"
+                  :disabled="!previews[`${image.image_id}:pub`]"
+                  @click="openPreview('查看打码后的公开版本', previews[`${image.image_id}:pub`])"
+                >
+                  查看打码后照片
+                </el-button>
+              </div>
               <img
                 v-if="previews[`${image.image_id}:pub`]"
                 :src="previews[`${image.image_id}:pub`]"
-                class="image-preview"
+                class="image-preview clickable"
                 alt="公开遮挡副本"
+                @click="openPreview('查看打码后的公开版本', previews[`${image.image_id}:pub`])"
               />
               <div v-else class="image-empty">尚未打码（公开访问暂用原图）</div>
               <div v-if="image.redacted" class="redaction-meta">
@@ -211,8 +386,8 @@ onUnmounted(() => {
             </div>
           </div>
           <div class="image-actions">
-            <el-button type="primary" size="small" @click="openRedact(group.consultation_id, image)">
-              {{ image.redacted ? '重新上传遮挡副本' : '上传遮挡副本' }}
+            <el-button type="primary" size="small" @click="openMask(group.consultation_id, image)">
+              {{ image.redacted ? '重新打码' : '系统内打码' }}
             </el-button>
           </div>
         </div>
@@ -234,40 +409,52 @@ onUnmounted(() => {
       "
     />
 
+    <el-dialog v-model="previewDialog.visible" :title="previewDialog.title" width="860px">
+      <div class="full-preview-wrap">
+        <img :src="previewDialog.url" class="full-preview" :alt="previewDialog.title" />
+      </div>
+    </el-dialog>
+
     <el-dialog
-      v-model="dialog.visible"
-      title="上传遮挡后的公开副本"
-      width="560px"
-      @closed="onDialogClosed"
+      v-model="maskDialog.visible"
+      title="图片打码（马赛克）"
+      width="860px"
+      :close-on-click-modal="false"
+      @closed="onMaskClosed"
     >
       <p class="muted">
-        原图不会被覆盖；上传的遮挡副本将作为公开版本，旧公开副本链接立即失效，并记录操作者、原因与前后值。
+        在下方原图上按住鼠标拖动框选需要遮挡的区域，系统会自动对框选区域打马赛克。确认后生成遮挡副本并保存为公开版本，原图保持不变。
       </p>
-      <input
-        ref="fileInput"
-        type="file"
-        accept="image/png,image/jpeg"
-        style="display: none"
-        @change="onFileChange"
-      />
-      <el-button @click="chooseFile">选择遮挡后的图片</el-button>
-      <span v-if="dialog.file" class="muted file-name">{{ dialog.file.name }}</span>
-      <div v-if="dialog.preview" class="selected-preview">
-        <img :src="dialog.preview" class="image-preview" alt="遮挡副本预览" />
+      <div class="mask-toolbar">
+        <el-button size="small" :disabled="regions.length === 0" @click="undoRegion">撤销上一处</el-button>
+        <el-button size="small" :disabled="regions.length === 0" @click="clearRegions">清空遮挡</el-button>
+        <span class="muted">已框选 {{ regions.length }} 处</span>
+      </div>
+      <div v-if="maskDialog.loading" class="mask-loading">正在加载原图…</div>
+      <el-alert v-else-if="maskDialog.error" :title="maskDialog.error" type="error" :closable="false" />
+      <div v-show="!maskDialog.loading && !maskDialog.error" class="mask-canvas-wrap">
+        <canvas
+          ref="canvasRef"
+          class="mask-canvas"
+          @pointerdown="onPointerDown"
+          @pointermove="onPointerMove"
+          @pointerup="onPointerUp"
+          @pointercancel="onPointerUp"
+        />
       </div>
       <el-form label-position="top" style="margin-top: 12px">
         <el-form-item label="原因" required>
           <el-input
-            v-model="dialog.reason"
+            v-model="maskDialog.reason"
             placeholder="至少 4 个字，会写入时间线与前后版本记录"
             maxlength="200"
           />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="dialog.visible = false">取消</el-button>
-        <el-button type="primary" :loading="dialog.saving" @click="submitRedact">
-          确认上传并作为公开版本
+        <el-button @click="closeMask">取消</el-button>
+        <el-button type="primary" :loading="maskDialog.saving" @click="submitMask">
+          确认打码并更新公开版本
         </el-button>
       </template>
     </el-dialog>
@@ -311,11 +498,17 @@ onUnmounted(() => {
   min-width: 200px;
 }
 
+.column-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
 .column-label {
   font-size: 13px;
   font-weight: 600;
   color: #303133;
-  margin-bottom: 8px;
 }
 
 .image-preview {
@@ -325,6 +518,10 @@ onUnmounted(() => {
   background: #fff;
   border: 1px solid #e4e7ed;
   border-radius: 6px;
+}
+
+.clickable {
+  cursor: zoom-in;
 }
 
 .image-empty {
@@ -354,12 +551,52 @@ onUnmounted(() => {
   line-height: 1.6;
 }
 
-.file-name {
-  margin-left: 10px;
+.full-preview-wrap {
+  display: flex;
+  justify-content: center;
+  max-height: 72vh;
+  overflow: auto;
 }
 
-.selected-preview {
-  margin-top: 12px;
+.full-preview {
+  max-width: 100%;
+  height: auto;
+  border: 1px solid #e4e7ed;
+  border-radius: 4px;
+}
+
+.mask-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.mask-canvas-wrap {
+  display: flex;
+  justify-content: center;
+  max-height: 55vh;
+  overflow: auto;
+  background: #f5f7fa;
+  border: 1px solid #e4e7ed;
+  border-radius: 6px;
+  padding: 8px;
+}
+
+.mask-canvas {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+
+.mask-loading {
+  padding: 80px 0;
+  text-align: center;
+  color: #909399;
 }
 
 .pager {

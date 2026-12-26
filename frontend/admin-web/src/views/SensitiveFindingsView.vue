@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
+import { useRoute } from 'vue-router'
 
 import { toApiError } from '@/api/client'
 import {
@@ -10,8 +11,25 @@ import {
   restrictSensitiveFinding,
   updateSensitivePublicText,
 } from '@/api/privacy'
+import ImageRedactionView from '@/views/ImageRedactionView.vue'
+import PrivacyRequestsView from '@/views/PrivacyRequestsView.vue'
 import type { SensitiveFinding } from '@/types/api'
 import { formatDateTime, REASON_MIN_LENGTH } from '@/utils/prompt'
+
+const route = useRoute()
+
+function tabFromQuery(): string {
+  const tab = route.query.tab
+  return tab === 'image' || tab === 'privacy' ? tab : 'text'
+}
+
+const activeTab = ref(tabFromQuery())
+watch(
+  () => route.query.tab,
+  () => {
+    activeTab.value = tabFromQuery()
+  },
+)
 
 const STATUS_LABELS: Record<string, string> = {
   pending: '待确认',
@@ -193,6 +211,8 @@ onMounted(load)
 <template>
   <div class="page-card">
     <h2>敏感信息提示</h2>
+    <el-tabs v-model="activeTab">
+      <el-tab-pane label="文字提示" name="text">
     <p class="muted notice">
       自动识别只生成待确认提示，不会自动修改公开内容，也不会拦截提交；必须由学校管理员人工确认并填写原因。
     </p>
@@ -270,6 +290,14 @@ onMounted(load)
         }
       "
     />
+      </el-tab-pane>
+      <el-tab-pane label="图片打码" name="image">
+        <ImageRedactionView />
+      </el-tab-pane>
+      <el-tab-pane label="隐私申请" name="privacy">
+        <PrivacyRequestsView />
+      </el-tab-pane>
+    </el-tabs>
 
     <el-dialog v-model="detailVisible" title="敏感信息提示详情" width="720px">
       <template v-if="detail">

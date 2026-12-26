@@ -63,6 +63,8 @@ export interface TimelineEvent {
   body: string | null
   public_body: string | null
   reason: string | null
+  method?: string | null
+  is_public?: boolean
   created_at: string
 }
 

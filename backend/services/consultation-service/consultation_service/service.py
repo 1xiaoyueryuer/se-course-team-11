@@ -2129,13 +2129,11 @@ def add_rectification(
 ) -> dict[str, Any]:
     consultation = _load_for_actor(session, consultation_id, actor, for_update=True)
     _check_expected(consultation, payload.expected_version)
-    if consultation.status in (PENDING, CANCELLED):
-        raise AppError(ErrorCode.CONFLICT, "待受理或已取消的咨询不能提交整改")
+    if consultation.status != CLOSED:
+        raise AppError(ErrorCode.CONFLICT, "只有已办结的咨询可以反馈未解决或主动追加整改")
     if actor.role == "student":
         if consultation.student_id != actor.id:
             raise AppError(ErrorCode.NOT_FOUND, "咨询不存在")
-        if consultation.status != CLOSED:
-            raise AppError(ErrorCode.CONFLICT, "只有已办结的咨询可以反馈未解决")
         initiator = "student"
     else:
         _require_handler(consultation, actor)
@@ -2156,7 +2154,8 @@ def add_rectification(
         description=payload.description,
     )
     session.add(rectification)
-    if consultation.status == CLOSED:
+    # ST-10：学生反馈未解决→回到处理中；部门主动追加整改保持已办结并保留办结计时。
+    if initiator == "student":
         now = _now()
         consultation.status = PROCESSING
         consultation.closed_at = None

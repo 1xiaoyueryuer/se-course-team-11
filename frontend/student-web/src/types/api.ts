@@ -102,6 +102,23 @@ export interface ContactRecord {
   created_at: string
 }
 
+export type PrivacyRequestType = 'redact' | 'visibility_change'
+export type PrivacyRequestStatus = 'pending' | 'approved' | 'rejected'
+
+export interface PrivacyRequest {
+  id: number
+  consultation_id: number
+  requester_id: number
+  requester_role: Role | string
+  request_type: PrivacyRequestType
+  reason: string
+  status: PrivacyRequestStatus
+  decided_by: number | null
+  decided_at: string | null
+  decision_reason: string | null
+  created_at: string
+}
+
 export interface ConsultationDetail extends ConsultationSummary {
   content: string
   public_content: string

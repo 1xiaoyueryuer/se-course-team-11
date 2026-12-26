@@ -1,7 +1,7 @@
-/** 敏感信息提示管理接口（仅学校管理员）。 */
+/** 敏感信息提示与隐私申请管理接口（仅学校管理员）。 */
 
 import { http, newIdempotencyKey, withIdempotencyKey } from '@/api/client'
-import type { Page, SensitiveFinding } from '@/types/api'
+import type { Page, PrivacyRequest, SensitiveFinding } from '@/types/api'
 
 export interface SensitiveDecisionResult {
   finding: SensitiveFinding
@@ -67,4 +67,46 @@ export async function ignoreSensitiveFinding(
     { headers: withIdempotencyKey(newIdempotencyKey()) },
   )
   return data
+}
+
+export interface PrivacyDecisionBody {
+  status: 'approved' | 'rejected'
+  decision_reason: string
+  redacted_content?: string
+}
+
+export interface PrivacyDecisionResult {
+  request: PrivacyRequest
+  publication_action: 'replaced' | 'retracted' | 'none' | string
+}
+
+export async function listPrivacyRequests(params: {
+  page?: number
+  page_size?: number
+  status?: string
+}): Promise<Page<PrivacyRequest>> {
+  const { data } = await http.get<Page<PrivacyRequest>>('/api/v1/privacy-requests', {
+    params,
+  })
+  return data
+}
+
+export async function decidePrivacyRequest(
+  id: number,
+  body: PrivacyDecisionBody,
+): Promise<PrivacyDecisionResult> {
+  const { data } = await http.patch<PrivacyDecisionResult>(
+    `/api/v1/privacy-requests/${id}`,
+    body,
+    { headers: withIdempotencyKey(newIdempotencyKey()) },
+  )
+  return data
+}
+
+/** 读取咨询当前公开正文，供管理员批准打码时预填与编辑。 */
+export async function fetchPrivacyPublicText(consultationId: number): Promise<string> {
+  const { data } = await http.get<{ question: string }>(
+    `/api/v1/public/consultations/${consultationId}`,
+  )
+  return data.question
 }

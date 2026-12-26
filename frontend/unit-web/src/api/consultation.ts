@@ -13,8 +13,22 @@ export async function fetchUnitConsultation(id: number): Promise<UnitConsultatio
   return data
 }
 
-export async function claimConsultation(id: number, key: string): Promise<UnitConsultationDetail> {
-  const { data } = await http.post<UnitConsultationDetail>(`/api/v1/consultations/${id}/claim`, {}, { headers: withIdempotencyKey(key) })
+export interface ClaimConsultationResult {
+  consultation_id: number
+  status: string
+  row_version: number
+}
+
+export async function claimConsultation(
+  id: number,
+  payload: { expected_version?: number },
+  key: string,
+): Promise<ClaimConsultationResult> {
+  const { data } = await http.post<ClaimConsultationResult>(
+    `/api/v1/consultations/${id}/claim`,
+    payload,
+    { headers: withIdempotencyKey(key) },
+  )
   return data
 }
 
@@ -35,6 +49,26 @@ export async function publishProgress(id: number, payload: { content: string; pu
 
 export async function finalReply(id: number, payload: { content: string; public_body?: string }, key: string): Promise<UnitConsultationDetail> {
   const { data } = await http.post<UnitConsultationDetail>(`/api/v1/consultations/${id}/final-reply`, payload, { headers: withIdempotencyKey(key) })
+  return data
+}
+
+export interface RectificationResult {
+  consultation_id: number
+  rectification_id: number
+  round: number
+  status: string
+}
+
+export async function addRectification(
+  id: number,
+  payload: { description: string; expected_version?: number },
+  key: string,
+): Promise<RectificationResult> {
+  const { data } = await http.post<RectificationResult>(
+    `/api/v1/consultations/${id}/rectifications`,
+    payload,
+    { headers: withIdempotencyKey(key) },
+  )
   return data
 }
 

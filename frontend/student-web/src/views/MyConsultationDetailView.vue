@@ -120,6 +120,14 @@ const statusLabel: Record<string, string> = {
   cancelled: '已取消',
 }
 
+const contactMethodLabel: Record<string, string> = {
+  phone: '电话',
+  sms: '短信',
+  email: '邮件',
+  onsite: '现场',
+  other: '其他',
+}
+
 onMounted(async () => {
   await loadDetail()
 })
@@ -381,6 +389,13 @@ async function handleEdit(): Promise<void> {
             <template v-else-if="event.event_type === 'claimed'">✅ 已认领</template>
             <template v-else-if="event.event_type === 'closed'">🏁 已办结</template>
             <template v-else-if="event.event_type === 'cancelled'">❌ 已取消</template>
+            <template v-else-if="event.event_type === 'contact_record'">
+              📞 联系结果
+              <el-tag v-if="event.method" size="small" style="margin-left: 6px">
+                {{ contactMethodLabel[event.method] ?? event.method }}
+              </el-tag>
+              <el-tag v-if="event.is_public === false" size="small" type="info" style="margin-left: 4px">非公开</el-tag>
+            </template>
             <template v-else>{{ event.event_type }}</template>
             <div v-if="event.text" style="margin-top: 4px; color: #606266">{{ event.text }}</div>
             <div v-if="event.reason" class="muted">原因：{{ event.reason }}</div>
@@ -469,6 +484,18 @@ async function handleEdit(): Promise<void> {
           </el-table-column>
         </el-table>
         <div v-else class="muted">暂无隐私处理申请</div>
+      </el-card>
+
+      <el-card v-if="detail.contact_records.length" shadow="never" style="margin-bottom: 16px">
+        <template #header>联系结果</template>
+        <div v-for="record in detail.contact_records" :key="record.id" style="margin-bottom: 10px">
+          <el-tag size="small">{{ contactMethodLabel[record.method] ?? record.method }}</el-tag>
+          <el-tag size="small" :type="record.is_public ? 'success' : 'info'" style="margin-left: 6px">
+            {{ record.is_public ? '公开' : '非公开' }}
+          </el-tag>
+          <div style="margin-top: 4px; white-space: pre-wrap">{{ record.result }}</div>
+          <div class="muted" style="font-size: 12px; margin-top: 2px">{{ record.created_at }}</div>
+        </div>
       </el-card>
 
       <el-card v-if="detail.evaluations.length" shadow="never" style="margin-bottom: 16px">

@@ -3,10 +3,11 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
 import { newIdempotencyKey, toApiError } from '@/api/client'
+import { useAuthStore } from '@/stores/auth'
 import SecureImage from '@/components/SecureImage.vue'
 import {
-  addContactRecord, claimConsultation, closeConsultation, fetchUnitConsultation,
-  finalReply, nominateFaq, publishProgress, readPhone, supplementRequest,
+  addContactRecord, addRectification, claimConsultation, closeConsultation,
+  fetchUnitConsultation, finalReply, nominateFaq, publishProgress, readPhone, supplementRequest,
   transferConsultation, withdrawReply,
 } from '@/api/consultation'
 import {
@@ -18,11 +19,13 @@ import type { PrivacyRequest, PrivacyRequestType, UnitConsultationDetail } from 
 
 const route = useRoute()
 const router = useRouter()
+const auth = useAuthStore()
 const id = Number(route.params.id)
 
 const detail = ref<UnitConsultationDetail | null>(null)
 const loading = ref(false)
 const actionError = ref('')
+const claimSaving = ref(false)
 
 const progressVisible = ref(false)
 const progressBody = ref('')
@@ -33,6 +36,10 @@ const replyVisible = ref(false)
 const replyBody = ref('')
 const replyPublicBody = ref('')
 const replySaving = ref(false)
+
+const rectificationVisible = ref(false)
+const rectificationDescription = ref('')
+const rectificationSaving = ref(false)
 
 const transferVisible = ref(false)
 const transferTargetId = ref<number | null>(null)
@@ -70,6 +77,9 @@ function onNarrowChange(event: MediaQueryListEvent): void {
 
 const canClaim = computed(() => detail.value?.status === 'pending' && !detail.value?.claimed)
 const canAct = computed(() => detail.value?.status === 'processing' || detail.value?.status === 'supervising')
+const canRectify = computed(() => (
+  detail.value?.status === 'closed' && detail.value.claimed_by === auth.user?.user_id
+))
 const canRequestPrivacy = computed(
   () => !!detail.value && detail.value.status === 'closed' && detail.value.visibility === 'public',
 )
@@ -186,12 +196,22 @@ async function handleWithdrawPrivacy(row: PrivacyRequest): Promise<void> {
 }
 
 async function handleClaim(): Promise<void> {
-  if (!detail.value) return
+  if (!detail.value || claimSaving.value) return
+  claimSaving.value = true
+  actionError.value = ''
   try {
-    await claimConsultation(detail.value.id, newIdempotencyKey())
-    ElMessage.success('已认领')
+    await claimConsultation(
+      detail.value.id,
+      { expected_version: detail.value.row_version },
+      newIdempotencyKey(),
+    )
     await refreshDetail()
-  } catch (error) { actionError.value = toApiError(error).message }
+    ElMessage.success('已认领')
+  } catch (error) {
+    actionError.value = toApiError(error).message
+  } finally {
+    claimSaving.value = false
+  }
 }
 
 // 办理动作接口只返回变更摘要；每次成功后重取完整详情，避免局部响应覆盖详情数据。
@@ -234,6 +254,29 @@ async function handleReply(): Promise<void> {
     ElMessage.success('已答复并办结')
     await refreshDetail()
   } catch (error) { ElMessage.error(toApiError(error).message) } finally { replySaving.value = false }
+}
+
+async function handleRectification(): Promise<void> {
+  if (!detail.value || !rectificationDescription.value.trim()) return
+  rectificationSaving.value = true
+  try {
+    await addRectification(
+      detail.value.id,
+      {
+        description: rectificationDescription.value,
+        expected_version: detail.value.row_version,
+      },
+      newIdempotencyKey(),
+    )
+    rectificationVisible.value = false
+    rectificationDescription.value = ''
+    await loadDetail()
+    ElMessage.success('主动整改已提交')
+  } catch (error) {
+    ElMessage.error(toApiError(error).message)
+  } finally {
+    rectificationSaving.value = false
+  }
 }
 
 async function handleTransfer(): Promise<void> {
@@ -362,7 +405,7 @@ async function handleNominate(): Promise<void> {
       </el-card>
 
       <div class="action-bar">
-        <el-button v-if="canClaim" type="primary" @click="handleClaim">认领</el-button>
+        <el-button v-if="canClaim" type="primary" :loading="claimSaving" @click="handleClaim">认领</el-button>
         <template v-if="canAct">
           <el-button @click="progressVisible = true">发布进展</el-button>
           <el-button type="success" @click="replyVisible = true">最终答复</el-button>
@@ -375,6 +418,7 @@ async function handleNominate(): Promise<void> {
         <template v-if="detail.final_reply">
           <el-button @click="handleWithdraw">撤销答复</el-button>
         </template>
+        <el-button v-if="canRectify" type="warning" @click="rectificationVisible = true">提交主动整改</el-button>
         <el-button v-if="detail.status === 'closed' && detail.visibility === 'public'" @click="faqVisible = true">标记常见问题</el-button>
         <el-button
           v-if="canRequestPrivacy"
@@ -413,6 +457,24 @@ async function handleNominate(): Promise<void> {
           </el-form-item>
           <el-button type="success" :loading="replySaving" @click="handleReply">提交答复并办结</el-button>
           <el-button @click="replyVisible = false">取消</el-button>
+        </el-form>
+      </el-card>
+
+      <el-card v-if="rectificationVisible" shadow="never" style="margin-bottom: 16px">
+        <template #header>提交主动整改</template>
+        <el-form label-position="top">
+          <el-form-item label="整改说明（2-500 字）">
+            <el-input
+              v-model="rectificationDescription"
+              type="textarea"
+              :rows="4"
+              maxlength="500"
+              show-word-limit
+              placeholder="说明已采取的整改措施和后续安排"
+            />
+          </el-form-item>
+          <el-button type="warning" :loading="rectificationSaving" :disabled="rectificationDescription.trim().length < 2" @click="handleRectification">提交整改</el-button>
+          <el-button @click="rectificationVisible = false">取消</el-button>
         </el-form>
       </el-card>
 
@@ -524,6 +586,17 @@ async function handleNominate(): Promise<void> {
       <el-card v-if="detail.final_reply" shadow="never" style="margin-bottom: 16px">
         <template #header>正式答复</template>
         <div style="white-space: pre-wrap">{{ detail.final_reply }}</div>
+      </el-card>
+
+      <el-card v-if="detail.rectifications.length" shadow="never" style="margin-bottom: 16px">
+        <template #header>整改记录</template>
+        <el-timeline>
+          <el-timeline-item v-for="item in detail.rectifications" :key="item.id" :timestamp="item.created_at" placement="top">
+            <div>第 {{ item.round }} 轮｜{{ item.initiator === 'unit' ? '单位主动整改' : '学生反馈未解决' }}</div>
+            <div style="white-space: pre-wrap; margin-top: 4px">{{ item.description }}</div>
+            <div v-if="item.resolution" class="muted" style="white-space: pre-wrap; margin-top: 4px">处理结果：{{ item.resolution }}</div>
+          </el-timeline-item>
+        </el-timeline>
       </el-card>
 
       <el-card v-if="detail.events.length" shadow="never" style="margin-bottom: 16px">

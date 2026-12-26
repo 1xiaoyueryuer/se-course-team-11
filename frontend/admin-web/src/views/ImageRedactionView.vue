@@ -321,6 +321,11 @@ async function submitMask(): Promise<void> {
       ElMessage.error('生成遮挡副本失败')
       return
     }
+    if (blob.size > 1024 * 1024) {
+      maskDialog.saving = false
+      ElMessage.warning('遮挡副本超过 1MB，请缩小原图后重新打码')
+      return
+    }
     const file = new File([blob], `masked-${maskDialog.image?.image_id ?? 0}.png`, {
       type: 'image/png',
     })

@@ -24,9 +24,9 @@ class Settings(CommonSettings):
         description="图片落盘根目录；库内只存不可猜的对象键",
     )
     max_image_bytes: int = Field(
-        default=2 * 1024 * 1024,
+        default=1024 * 1024,
         validation_alias="CONSULTATION_MAX_IMAGE_BYTES",
-        description="单张图片服务端上限；前端负责压缩到 1MB 以内",
+        description="单张图片服务端上限 1MB；学生端上传前自动压缩，服务端拒绝超限原图",
     )
     max_images_per_consultation: int = Field(
         default=3, validation_alias="CONSULTATION_MAX_IMAGES"

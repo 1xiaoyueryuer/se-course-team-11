@@ -573,7 +573,7 @@ def store_upload(
     if len(content) > settings.max_image_bytes:
         raise AppError(
             ErrorCode.PAYLOAD_TOO_LARGE,
-            f"单张图片不能超过 {settings.max_image_bytes // 1024 // 1024} MB",
+            f"单张图片不能超过 {settings.max_image_bytes // 1024 // 1024} MB（原图过大请先压缩）",
         )
     key = storage.new_key(content_type)
     storage.save_image(key, content)
@@ -972,6 +972,20 @@ def _events(
                     "reason": row.reason,
                     "visibility": row.visibility,
                     "payload": row.payload,
+                    "created_at": _iso(row.created_at),
+                }
+            )
+            continue
+        if row.event_type == "contact_record":
+            # 本人可见全部联系结果（含非公开）的方式与结果；事件载荷不含电话号码。
+            items.append(
+                {
+                    "id": row.id,
+                    "event_type": row.event_type,
+                    "actor_role": row.actor_role,
+                    "text": row.body,
+                    "method": row.payload.get("method"),
+                    "is_public": bool(row.payload.get("is_public", False)),
                     "created_at": _iso(row.created_at),
                 }
             )
@@ -2219,13 +2233,11 @@ def add_rectification(
 ) -> dict[str, Any]:
     consultation = _load_for_actor(session, consultation_id, actor, for_update=True)
     _check_expected(consultation, payload.expected_version)
-    if consultation.status in (PENDING, CANCELLED):
-        raise AppError(ErrorCode.CONFLICT, "待受理或已取消的咨询不能提交整改")
+    if consultation.status != CLOSED:
+        raise AppError(ErrorCode.CONFLICT, "只有已办结的咨询可以反馈未解决或主动追加整改")
     if actor.role == "student":
         if consultation.student_id != actor.id:
             raise AppError(ErrorCode.NOT_FOUND, "咨询不存在")
-        if consultation.status != CLOSED:
-            raise AppError(ErrorCode.CONFLICT, "只有已办结的咨询可以反馈未解决")
         initiator = "student"
     else:
         _require_handler(consultation, actor)
@@ -2246,7 +2258,8 @@ def add_rectification(
         description=payload.description,
     )
     session.add(rectification)
-    if consultation.status == CLOSED:
+    # ST-10：学生反馈未解决→回到处理中；部门主动追加整改保持已办结并保留办结计时。
+    if initiator == "student":
         now = _now()
         consultation.status = PROCESSING
         consultation.closed_at = None

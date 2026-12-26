@@ -1778,3 +1778,156 @@ def test_staff_without_unit_gets_specific_workbench_error(
     assert response.status_code == 403, response.text
     assert response.json()["code"] == "FORBIDDEN"
     assert "尚未分配单位" in response.json()["message"]
+
+
+def test_identity_visible_to_students_default_and_opt_in_public_detail(
+    platform: Platform,
+    student_one: str,
+    student_two: str,
+    staff_a: str,
+    directory_context: dict,
+) -> None:
+    """FR-05／BR-06／SC-03 场景 5：默认匿名，实名时公开详情仅显示姓名。"""
+
+    # 默认：不传 identity_visible_to_students 时对其他学生隐藏身份。
+    default_id = closed_public_consultation(platform, student_one, staff_a, directory_context)
+    owner_default = get(platform, student_one, f"/api/v1/me/consultations/{default_id}")
+    assert owner_default.status_code == 200
+    assert owner_default.json()["identity_visible_to_students"] is False
+    anonymous = get(platform, student_two, f"/api/v1/public/consultations/{default_id}")
+    assert anonymous.status_code == 200, anonymous.text
+    assert anonymous.json()["author_name"] is None
+    anonymous_text = jsonlib.dumps(anonymous.json(), ensure_ascii=False)
+    for secret in ("学生一号", "20260001", "13900000001", "本科生"):
+        assert secret not in anonymous_text
+
+    # 对部门匿名 + 对其他学生实名显示姓名：两个选项独立组合，仍不泄露学号／电话／学院。
+    named_id = closed_public_consultation(
+        platform,
+        student_one,
+        staff_a,
+        directory_context,
+        identity_visible_to_unit=False,
+        identity_visible_to_students=True,
+        phone_included=True,
+    )
+    owner_named = get(platform, student_one, f"/api/v1/me/consultations/{named_id}").json()
+    assert owner_named["identity_visible_to_unit"] is False
+    assert owner_named["identity_visible_to_students"] is True
+
+    staff_detail = get(platform, staff_a, f"/api/v1/unit/consultations/{named_id}").json()
+    assert staff_detail["student"] is None
+    assert staff_detail["phone"] is None
+    assert get(platform, staff_a, f"/api/v1/consultations/{named_id}/phone").status_code == 403
+
+    named = get(platform, student_two, f"/api/v1/public/consultations/{named_id}")
+    assert named.status_code == 200, named.text
+    body = named.json()
+    assert body["author_name"] == "学生一号"
+    for forbidden_key in ("student", "student_no", "phone", "identity_category", "author_unit_name"):
+        assert forbidden_key not in body
+    named_text = jsonlib.dumps(body, ensure_ascii=False)
+    for secret in ("20260001", "13900000001", "本科生"):
+        assert secret not in named_text
+
+    listing = get(platform, student_two, "/api/v1/public/consultations?page_size=100")
+    assert listing.status_code == 200
+    items = {item["id"]: item for item in listing.json()["items"]}
+    assert items[default_id]["author_name"] is None
+    assert items[named_id]["author_name"] == "学生一号"
+    assert "20260001" not in jsonlib.dumps(items[named_id], ensure_ascii=False)
+
+    # AI 公开投影契约不引入姓名。
+    internal_url = f"{platform.url('consultation')}/internal/consultations"
+    projection = httpx.get(
+        f"{internal_url}/{named_id}/public-projection", headers=INTERNAL, timeout=15
+    )
+    assert projection.status_code == 200, projection.text
+    assert "author_name" not in projection.json()
+    assert "学生一号" not in jsonlib.dumps(projection.json(), ensure_ascii=False)
+    projections = httpx.get(
+        f"{internal_url}/public-projections", headers=INTERNAL, timeout=15
+    )
+    assert projections.status_code == 200, projections.text
+    assert all("author_name" not in row for row in projections.json())
+
+
+def test_identity_visible_to_students_immutable_for_student_and_admin_direct_update(
+    platform: Platform,
+    student_one: str,
+    student_two: str,
+    staff_a: str,
+    admin: str,
+    directory_context: dict,
+) -> None:
+    """FR-05／BR-06：提交后学生不能自行变更实名选项，非本人不可修改，管理员带原因可调整。"""
+
+    consultation_id = submitted_id(
+        platform,
+        student_one,
+        directory_context,
+        visibility="public",
+        identity_visible_to_students=True,
+        identity_visible_to_unit=True,
+    )
+    # 非本人修改选项被拒绝。
+    assert (
+        patch(
+            platform,
+            student_two,
+            f"/api/v1/consultations/{consultation_id}",
+            {"identity_visible_to_students": False},
+        ).status_code
+        == 404
+    )
+    # 学生本人提交后不能自行变更。
+    denied = patch(
+        platform,
+        student_one,
+        f"/api/v1/consultations/{consultation_id}",
+        {"identity_visible_to_students": False},
+    )
+    assert denied.status_code == 422, denied.text
+    assert "identity_visible_to_students" in denied.json().get("field_errors", {})
+    # 与原值一致时不算变更，允许正常编辑正文。
+    same = patch(
+        platform,
+        student_one,
+        f"/api/v1/consultations/{consultation_id}",
+        {"content": "补充说明：空调外机也有异响。", "identity_visible_to_students": True},
+    )
+    assert same.status_code == 200, same.text
+    assert same.json()["identity_visible_to_students"] is True
+    # extra="forbid" 保持不变。
+    forbidden = submit(
+        platform, student_one, directory_context, author_name="伪造姓名"
+    )
+    assert forbidden.status_code == 422
+    assert "author_name" in forbidden.json().get("field_errors", {})
+
+    # 管理员带原因直接更新可以调整该选项。
+    updated = post(
+        platform,
+        admin,
+        f"/api/v1/admin/consultations/{consultation_id}/direct-update",
+        {"identity_visible_to_students": False, "reason": "学生申请撤回实名显示姓名"},
+    )
+    assert updated.status_code == 200, updated.text
+    assert get(platform, student_one, f"/api/v1/me/consultations/{consultation_id}").json()[
+        "identity_visible_to_students"
+    ] is False
+
+    assert post(platform, staff_a, f"/api/v1/consultations/{consultation_id}/claim").status_code == 200
+    assert (
+        post(
+            platform,
+            staff_a,
+            f"/api/v1/consultations/{consultation_id}/final-reply",
+            {"content": "已安排检修，空调恢复制冷。"},
+        ).status_code
+        == 200
+    )
+    public_detail = get(
+        platform, student_two, f"/api/v1/public/consultations/{consultation_id}"
+    ).json()
+    assert public_detail["author_name"] is None

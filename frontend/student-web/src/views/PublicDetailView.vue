@@ -49,6 +49,7 @@ onMounted(async () => {
         <el-descriptions-item label="类型">{{ TYPES[detail.type] ?? detail.type }}</el-descriptions-item>
         <el-descriptions-item label="主题">{{ detail.topic_name }}</el-descriptions-item>
         <el-descriptions-item label="受理单位">{{ detail.unit_name }}</el-descriptions-item>
+        <el-descriptions-item label="提问人">{{ detail.author_name ?? '匿名' }}</el-descriptions-item>
         <el-descriptions-item label="办结时间">{{ detail.closed_at ?? '-' }}</el-descriptions-item>
       </el-descriptions>
 

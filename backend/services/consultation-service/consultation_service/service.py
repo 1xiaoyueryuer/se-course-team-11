@@ -1087,6 +1087,7 @@ def detail_view(
             "content": consultation.content,
             "public_content": consultation.public_content,
             "identity_visible_to_unit": consultation.identity_visible_to_unit,
+            "identity_visible_to_students": consultation.identity_visible_to_students,
             "phone_included": consultation.phone_included,
             "final_reply": consultation.final_reply,
             "claimed_at": _iso(consultation.claimed_at),
@@ -1133,9 +1134,13 @@ def detail_view(
 
 
 def public_view(
-    session: Session, consultation: models.Consultation, *, faq: bool = False
+    session: Session,
+    consultation: models.Consultation,
+    *,
+    identity: InternalClient,
+    faq: bool = False,
 ) -> dict[str, Any]:
-    """公开厅视图：只有公开版本正文、最终答复与公开的联系／评价记录。"""
+    """公开厅视图：公开版本正文、最终答复、公开联系／评价记录及可选实名姓名。"""
 
     events = [
         {
@@ -1148,6 +1153,12 @@ def public_view(
         if row["visibility"] == "public" and row["public_body"]
     ]
     attachments = _attachments(session, consultation.id)
+    # 仅当学生在提交时主动选择实名显示姓名时，取身份投影的 display_name；
+    # 绝不输出学号／工号、学院、电话或身份类别。
+    author_name = None
+    if consultation.identity_visible_to_students:
+        projection = _student_identity(identity, consultation.student_id) or {}
+        author_name = projection.get("display_name")
     return {
         "id": consultation.id,
         "type": consultation.type,
@@ -1155,6 +1166,7 @@ def public_view(
         "topic_name": consultation.topic_name,
         "unit_id": consultation.unit_id,
         "unit_name": consultation.unit_name,
+        "author_name": author_name,
         "question": consultation.public_content,
         "answer": consultation.final_reply,
         "closed_at": _iso(consultation.closed_at),
@@ -1441,6 +1453,7 @@ def create_consultation(
         public_content=payload.content,
         visibility=payload.visibility,
         identity_visible_to_unit=payload.identity_visible_to_unit,
+        identity_visible_to_students=payload.identity_visible_to_students,
         phone_included=payload.phone_included,
         phone_snapshot=phone,
         status=PENDING,
@@ -1464,6 +1477,7 @@ def create_consultation(
         payload={
             "visibility": payload.visibility,
             "identity_visible_to_unit": payload.identity_visible_to_unit,
+            "identity_visible_to_students": payload.identity_visible_to_students,
             "phone_included": payload.phone_included,
         },
     )
@@ -1512,6 +1526,17 @@ def update_consultation(
         consultation.visibility = payload.visibility
     if payload.identity_visible_to_unit is not None:
         consultation.identity_visible_to_unit = payload.identity_visible_to_unit
+    if (
+        payload.identity_visible_to_students is not None
+        and payload.identity_visible_to_students != consultation.identity_visible_to_students
+    ):
+        raise AppError(
+            ErrorCode.VALIDATION_FAILED,
+            "提交后不能自行变更对其他学生实名显示姓名的选择",
+            field_errors={
+                "identity_visible_to_students": "提交后不能自行变更对其他学生实名显示姓名的选择"
+            },
+        )
     if payload.image_ids is not None:
         _replace_images(
             session,
@@ -1674,6 +1699,7 @@ def _public_query():
 def list_public(
     session: Session,
     *,
+    identity: InternalClient,
     params: PageParams,
     keyword: str | None = None,
     type: str | None = None,
@@ -1731,11 +1757,18 @@ def list_public(
             )
         )
     return build_page(
-        [public_view(session, row, faq=row.id in faq_ids) for row in rows], params, total
+        [
+            public_view(session, row, identity=identity, faq=row.id in faq_ids)
+            for row in rows
+        ],
+        params,
+        total,
     )
 
 
-def public_detail(session: Session, *, consultation_id: int) -> dict[str, Any]:
+def public_detail(
+    session: Session, *, identity: InternalClient, consultation_id: int
+) -> dict[str, Any]:
     consultation = _consultation_or_404(session, consultation_id)
     if not _is_public(consultation):
         raise AppError(ErrorCode.NOT_FOUND, "公开内容不存在")
@@ -1750,10 +1783,12 @@ def public_detail(session: Session, *, consultation_id: int) -> dict[str, Any]:
         )
         or 0
     ) > 0
-    return public_view(session, consultation, faq=faq)
+    return public_view(session, consultation, identity=identity, faq=faq)
 
 
-def list_faq(session: Session, *, params: PageParams) -> dict[str, Any]:
+def list_faq(
+    session: Session, *, identity: InternalClient, params: PageParams
+) -> dict[str, Any]:
     query = _public_query().where(
         models.Consultation.id.in_(
             select(models.FaqNomination.consultation_id).where(
@@ -1767,7 +1802,11 @@ def list_faq(session: Session, *, params: PageParams) -> dict[str, Any]:
         .offset(params.offset)
         .limit(params.limit)
     )
-    return build_page([public_view(session, row, faq=True) for row in rows], params, total)
+    return build_page(
+        [public_view(session, row, identity=identity, faq=True) for row in rows],
+        params,
+        total,
+    )
 
 
 # ---------------------------------------------------------------- 单位办理
@@ -2452,6 +2491,8 @@ def direct_update(
         consultation.visibility = payload.visibility
     if payload.identity_visible_to_unit is not None:
         consultation.identity_visible_to_unit = payload.identity_visible_to_unit
+    if payload.identity_visible_to_students is not None:
+        consultation.identity_visible_to_students = payload.identity_visible_to_students
     _bump(consultation)
     _event(
         session,

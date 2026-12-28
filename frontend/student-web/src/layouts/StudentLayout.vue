@@ -53,7 +53,7 @@ async function handleLogout(): Promise<void> {
 </script>
 
 <template>
-  <el-container class="layout">
+  <el-container class="layout" :class="{ 'layout--chat': route.name === 'ai' }">
     <el-header class="header">
       <div class="brand">校园事务咨询平台 · 学生端</div>
       <el-menu :default-active="activeMenu" mode="horizontal" router class="menu">
@@ -88,7 +88,7 @@ async function handleLogout(): Promise<void> {
         <el-button link type="primary" @click="handleLogout">退出</el-button>
       </div>
     </el-header>
-    <el-main class="main">
+    <el-main class="main" :class="{ 'main--chat': route.name === 'ai' }">
       <router-view />
     </el-main>
   </el-container>
@@ -97,6 +97,13 @@ async function handleLogout(): Promise<void> {
 <style scoped>
 .layout {
   min-height: 100vh;
+}
+
+.layout--chat {
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .header {
@@ -123,6 +130,12 @@ async function handleLogout(): Promise<void> {
 .main {
   padding: 0;
   overflow: hidden;
+}
+
+.main--chat {
+  flex: 1;
+  height: 0;
+  min-height: 0;
 }
 
 .message-entry {

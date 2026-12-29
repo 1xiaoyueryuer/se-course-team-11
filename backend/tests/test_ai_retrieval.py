@@ -158,6 +158,37 @@ def test_refusal_answer():
     assert "意见通" in refusal
 
 
+def test_system_prompt_mentions_corpus_cutoff():
+    from ai_service.prompts import CORPUS_CUTOFF_NOTICE
+
+    assert "2026-10-29" in SYSTEM_PROMPT
+    assert "2026-10-29" in CORPUS_CUTOFF_NOTICE
+
+
+def test_mask_sensitive_text_hides_phone_id_card_and_student_no():
+    from ai_service.service import mask_sensitive_text
+
+    text = "请联系 13912345678，身份证 330206199001011234，学号 2023060012。"
+    masked = mask_sensitive_text(text)
+    assert "13912345678" not in masked
+    assert "139****5678" in masked
+    assert "330206199001011234" not in masked
+    assert "330206********1234" in masked
+    assert "2023060012" not in masked
+    assert "20******12" in masked
+    assert mask_sensitive_text(None) == ""
+
+
+def test_valid_citations_rejects_missing_or_out_of_range():
+    from ai_service.router_chat import _valid_citations
+
+    assert _valid_citations("答复内容[来源 1]", 2) is True
+    assert _valid_citations("答复内容[来源 1][来源 2]", 2) is True
+    assert _valid_citations("答复内容没有引用", 2) is False
+    assert _valid_citations("答复内容[来源 3]", 2) is False
+    assert _valid_citations("答复内容[来源 0]", 2) is False
+
+
 def test_build_context_formats_sources():
     from ai_service.retrieval import RetrievedDocument
     from datetime import datetime, timezone

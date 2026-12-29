@@ -15,7 +15,7 @@ import re
 import time
 from typing import Literal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ai_service.config import Settings, get_settings
@@ -39,12 +39,23 @@ logger = logging.getLogger(__name__)
 
 # 中国大陆手机号（含"原号已停用／申诉中"等前缀，替换后示出遮挡版本）
 _PHONE_RE = re.compile(r"((?<!\d)(1[3-9]\d{9})(?!\d))")
+_ID_CARD_RE = re.compile(r"(?<!\d)(\d{6})\d{8}(\d{3}[\dXx])(?!\d)")
+_STUDENT_NO_RE = re.compile(r"(?<!\d)(\d{2})\d{6,8}(\d{2})(?!\d)")
 
 
 def mask_phones(text: str) -> str:
     """遮挡用户问题中的手机号（与 shared privacy.mask_phone 一致：前 3 + **** + 后 4）。"""
 
     return _PHONE_RE.sub(lambda m: f"{m.group(2)[:3]}****{m.group(2)[-4:]}", text)
+
+
+def mask_sensitive_text(text: str | None) -> str:
+    """导入语料入库前的 defensively 脱敏：手机号、身份证号、学号／工号。"""
+
+    result = mask_phones(text or "")
+    result = _ID_CARD_RE.sub(lambda m: f"{m.group(1)}********{m.group(2)}", result)
+    result = _STUDENT_NO_RE.sub(lambda m: f"{m.group(1)}******{m.group(2)}", result)
+    return result
 
 
 # ── 聊天编排 ──

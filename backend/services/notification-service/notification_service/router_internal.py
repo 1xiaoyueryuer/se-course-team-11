@@ -9,6 +9,7 @@ from fastapi import APIRouter, Query
 
 from notification_service import worker
 from notification_service.deps import (
+    AIDep,
     ConsultationDep,
     IdentityDep,
     InternalDep,
@@ -24,10 +25,11 @@ def run_worker(
     _: InternalDep,
     consultation: ConsultationDep,
     identity: IdentityDep,
+    ai: AIDep,
     at: datetime | None = Query(
         default=None, description="冻结本轮扫描／重试时刻（RFC3339）；缺省当前时刻"
     ),
 ) -> dict:
     return worker.run_cycle(
-        session, consultation=consultation, identity=identity, at=at
+        session, consultation=consultation, identity=identity, at=at, ai=ai
     )

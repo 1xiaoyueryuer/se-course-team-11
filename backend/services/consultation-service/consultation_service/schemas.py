@@ -40,7 +40,6 @@ class ConsultationCreateRequest(Request):
 class ConsultationUpdateRequest(Request):
     content: Content | None = None
     image_ids: list[int] | None = Field(default=None, max_length=3)
-    visibility: VISIBILITY | None = None
     identity_visible_to_unit: bool | None = None
     identity_visible_to_students: bool | None = None
     phone_included: bool | None = None

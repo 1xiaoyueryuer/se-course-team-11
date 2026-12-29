@@ -48,7 +48,7 @@ def on_publication_changed(
     if body.action == "invalidate":
         docs = session.scalars(
             select(KnowledgeDocument).where(
-                KnowledgeDocument.consultation_id == body.consultation_id,
+                KnowledgeDocument.consultation_id == str(body.consultation_id),
                 KnowledgeDocument.source_type == "platform_public",
                 KnowledgeDocument.is_active.is_(True),
             )
@@ -61,10 +61,21 @@ def on_publication_changed(
 
     elif body.action == "upsert":
         assert body.doc_type is not None, "upsert 必须指定 doc_type"
+        # 旧版本立即失效，查询与来源解析只看当前最新公开版本（F06 架构方案 §4）。
+        stale = session.scalars(
+            select(KnowledgeDocument).where(
+                KnowledgeDocument.consultation_id == str(body.consultation_id),
+                KnowledgeDocument.source_type == "platform_public",
+                KnowledgeDocument.version != body.version,
+                KnowledgeDocument.is_active.is_(True),
+            )
+        ).all()
+        for doc in stale:
+            doc.is_active = False
         existing_doc = session.scalars(
             select(KnowledgeDocument).where(
                 KnowledgeDocument.source_type == "platform_public",
-                KnowledgeDocument.consultation_id == body.consultation_id,
+                KnowledgeDocument.consultation_id == str(body.consultation_id),
                 KnowledgeDocument.version == body.version,
             )
         ).first()
@@ -96,6 +107,9 @@ def on_publication_changed(
             session.add(doc)
         logger.info("索引更新：consultation_id=%s", body.consultation_id)
 
+    session.flush()
+    # 同步刷新进程内检索快照，避免公开版本变更后 AI 仍引用旧文本（QN-04）。
+    registry.load(session)
     return {"status": "ok", "event_id": body.event_id}
 
 

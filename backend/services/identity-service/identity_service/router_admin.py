@@ -5,6 +5,7 @@
 本组接口是唯一的账号创建入口。
 """
 
+import hashlib
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, status
@@ -206,7 +207,12 @@ def reset_password(
         scope="identity.admin.reset_password",
         actor_id=actor.id,
         key=idempotency_key,
-        payload={"user_id": user_id, "reason": payload.reason},
+        # 指纹需包含新口令，但幂等记录只保存单向摘要，不保存明文口令。
+        payload={
+            "user_id": user_id,
+            "reason": payload.reason,
+            "password_digest": hashlib.sha256(payload.password.encode("utf-8")).hexdigest(),
+        },
         action=action,
         status_code=status.HTTP_200_OK,
         session=session,

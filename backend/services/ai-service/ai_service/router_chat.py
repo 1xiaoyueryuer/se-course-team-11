@@ -35,6 +35,17 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/ai", tags=["chat"])
 
+CITATION_MISSING_ERROR = "模型输出缺少有效来源引用，无法据此回答；请点击「转人工咨询」。"
+
+
+def _cited_ranks(answer: str) -> set[int]:
+    return {int(n) for n in re.findall(r"\[来源\s*(\d+)\]", answer)}
+
+
+def _valid_citations(answer: str, doc_count: int) -> bool:
+    ranks = _cited_ranks(answer)
+    return bool(ranks) and all(1 <= rank <= doc_count for rank in ranks)
+
 
 @router.post("/chat", summary="发送问题，获取智能回答")
 async def chat(
@@ -136,6 +147,19 @@ async def chat(
             answered=False, transfer_hint=True,
         )
 
+    if not _valid_citations(answer, len(top_k)):
+        assistant = AiMessage(
+            conversation_id=conversation.id, role="assistant",
+            content=CITATION_MISSING_ERROR, generation_status="failed",
+            has_basis=None, error_message=CITATION_MISSING_ERROR,
+        )
+        session.add(assistant)
+        session.flush()
+        return ChatResponse(
+            conversation_id=conversation.id, message=_message_out(assistant),
+            answered=False, transfer_hint=True,
+        )
+
     assistant = AiMessage(
         conversation_id=conversation.id, role="assistant",
         content=answer, generation_status="completed",
@@ -192,7 +216,19 @@ async def _sse_chat(
         yield _sse_event("error", {"message": "模型服务未配置调用令牌"})
         return
 
-    results = registry.search(question, query_vector=query_vector, settings=settings)
+    try:
+        results = registry.search(question, query_vector=query_vector, settings=settings)
+    except RuntimeError as exc:
+        yield _sse_event("meta", {"conversation_id": conversation.id})
+        yield _sse_event("error", {"message": "检索索引未就绪，请稍后重试或通过人工咨询"})
+        session.add(AiMessage(
+            conversation_id=conversation.id, role="assistant",
+            content="检索索引未就绪，请稍后重试或通过人工咨询。",
+            generation_status="failed", has_basis=None,
+            error_message=str(exc),
+        ))
+        session.flush()
+        return
     top_k = filter_relevant_documents(results, settings)
 
     # 语义相关性 / 能力边界审核：只是词面相似的不算数
@@ -238,7 +274,21 @@ async def _sse_chat(
         return
 
     full_text = "".join(accumulated)
-    referenced_ranks = {int(n) for n in re.findall(r"\[来源\s*(\d+)\]", full_text)}
+    if not full_text.strip() or not _valid_citations(full_text, len(top_k)):
+        error_message = (
+            "模型未返回有效内容，请稍后重试或转人工咨询。"
+            if not full_text.strip()
+            else CITATION_MISSING_ERROR
+        )
+        session.add(AiMessage(
+            conversation_id=conversation.id, role="assistant",
+            content=error_message, generation_status="failed",
+            has_basis=None, error_message=error_message,
+        ))
+        session.flush()
+        yield _sse_event("error", {"message": error_message})
+        return
+    referenced_ranks = _cited_ranks(full_text)
     assistant = AiMessage(
         conversation_id=conversation.id, role="assistant",
         content=full_text, generation_status="completed",

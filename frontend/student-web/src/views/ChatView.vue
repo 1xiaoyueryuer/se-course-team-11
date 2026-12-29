@@ -1,17 +1,36 @@
 <script setup lang="ts">
 /**
  * 智能问答主界面：对话式交互。
+ * - 回答通过 SSE 流式输出，「停止生成」中止请求并保留已收到的内容，不伪装成功。
  * - 回答正文只放 AI 的答复，检索到的来源资料单独以「来源卡片」展示，不混进正文。
- * - 回答失败 / 无依据（超出校园事务范围、查不到公开答复）时给出说明并引导转人工。
+ * - 逐条标注「AI 生成」并展示语料时效边界；失败 / 无依据时如实说明并引导转人工。
  * - 正文中的 [来源 N] 标记与下方来源卡片一一对应。
  */
 
-import { nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useRouter } from 'vue-router'
 import * as aiApi from '@/api/ai'
+import { CORPUS_CUTOFF_NOTICE } from '@/api/ai'
 import { toApiError } from '@/api/client'
-import type { ChatMessage, Conversation, Citation } from '@/types/api'
+import type { ChatMessage, Citation, Conversation } from '@/types/api'
+
+type GenerationStatus = ChatMessage['generation_status'] | 'streaming'
+
+type DisplayMessage = Omit<ChatMessage, 'generation_status'> & {
+  generation_status: GenerationStatus
+}
+
+interface ActiveStream {
+  content: string
+  citations: Citation[]
+  status: GenerationStatus
+  has_basis: boolean | null
+  error_message: string | null
+  created_at: string
+}
+
+const TRANSFER_KEYWORD = '转人工'
 
 const router = useRouter()
 
@@ -19,11 +38,54 @@ const router = useRouter()
 const question = ref('')
 const sending = ref(false)
 const messages = ref<ChatMessage[]>([])
+const activeStream = ref<ActiveStream | null>(null)
+const abortController = ref<AbortController | null>(null)
 const conversations = ref<Conversation[]>([])
 const currentConvId = ref<number | null>(null)
 const showHistory = ref(false)
 const msgContainer = ref<HTMLElement | null>(null)
 const feedbacked = ref<Record<number, 'up' | 'down'>>({})
+
+const displayMessages = computed<DisplayMessage[]>(() => {
+  if (!activeStream.value) return messages.value
+  const s = activeStream.value
+  return [
+    ...messages.value,
+    {
+      id: -1,
+      conversation_id: currentConvId.value ?? 0,
+      role: 'assistant',
+      content: s.content,
+      generation_status: s.status,
+      has_basis: s.has_basis,
+      error_message: s.error_message,
+      model: null,
+      latency_ms: null,
+      created_at: s.created_at,
+      citations: s.citations,
+    },
+  ]
+})
+
+function isTransferKeyword(text: string): boolean {
+  return text.includes(TRANSFER_KEYWORD)
+}
+
+function toLocalMessage(stream: ActiveStream): ChatMessage {
+  return {
+    id: 0,
+    conversation_id: currentConvId.value ?? 0,
+    role: 'assistant',
+    content: stream.content,
+    generation_status: stream.status === 'streaming' ? 'failed' : stream.status,
+    has_basis: stream.has_basis,
+    error_message: stream.error_message,
+    model: null,
+    latency_ms: null,
+    created_at: stream.created_at,
+    citations: stream.citations,
+  }
+}
 
 // 加载历史会话列表
 async function loadConversations() {
@@ -56,6 +118,12 @@ function newConversation() {
 async function send() {
   const q = question.value.trim()
   if (!q || sending.value) return
+  // 关键词不走模型，也不写入对话，直接携带上一句真实问题转人工
+  if (isTransferKeyword(q)) {
+    question.value = ''
+    transferToHuman()
+    return
+  }
   sending.value = true
   question.value = ''
 
@@ -67,25 +135,106 @@ async function send() {
     created_at: new Date().toISOString(), citations: [],
   }
   messages.value.push(userMsg)
+  activeStream.value = {
+    content: '', citations: [], status: 'streaming',
+    has_basis: null, error_message: null,
+    created_at: new Date().toISOString(),
+  }
+  const controller = new AbortController()
+  abortController.value = controller
   await scrollBottom()
 
   try {
-    const resp = await aiApi.chat(q, currentConvId.value ?? undefined)
-    currentConvId.value = resp.conversation_id
-    messages.value.push(resp.message)
+    await aiApi.chatStream(q, currentConvId.value ?? undefined, {
+      signal: controller.signal,
+      onMeta: (conversationId) => {
+        currentConvId.value = conversationId
+      },
+      onDelta: (chunk) => {
+        if (activeStream.value) activeStream.value.content += chunk
+        scrollBottom()
+      },
+      onCitations: (items) => {
+        if (activeStream.value) activeStream.value.citations = items
+      },
+      onDone: (payload) => {
+        if (activeStream.value) {
+          activeStream.value.has_basis = payload.has_basis ?? null
+          activeStream.value.status = 'completed'
+        }
+      },
+    })
+
+    const stream = activeStream.value
+    if (stream?.status === 'completed' && currentConvId.value) {
+      const convId = currentConvId.value
+      try {
+        // 同步服务端已保存的消息，获取真实 id 与引用，保证赞/踩可用
+        const detail = await aiApi.getConversation(convId)
+        messages.value = detail.messages
+        activeStream.value = null
+      } catch {
+        messages.value.push(toLocalMessage(stream))
+        activeStream.value = null
+      }
+    } else if (stream) {
+      stream.status = 'failed'
+      stream.error_message = '未收到完整答复，请重试或转人工咨询。'
+      messages.value.push(toLocalMessage(stream))
+      activeStream.value = null
+    }
     loadConversations() // 更新侧边栏
   } catch (e) {
-    const err = toApiError(e)
-    messages.value.push({
-      id: 0, conversation_id: 0, role: 'assistant',
-      content: `抱歉，${err.message}`,
-      generation_status: 'failed', has_basis: null,
-      error_message: err.message, model: null, latency_ms: null,
-      created_at: new Date().toISOString(), citations: [],
-    })
+    const err = e as Error & { name?: string }
+    const aborted = controller.signal.aborted || err?.name === 'AbortError'
+    if (activeStream.value) {
+      if (aborted) {
+        activeStream.value.status = 'stopped'
+        activeStream.value.error_message = null
+      } else {
+        activeStream.value.status = 'failed'
+        activeStream.value.error_message = err?.message || '生成失败，请稍后重试或转人工咨询。'
+      }
+      messages.value.push(toLocalMessage(activeStream.value))
+      activeStream.value = null
+    }
+    if (aborted) {
+      ElMessage.info('已停止生成，保留已输出内容')
+    }
+    loadConversations()
   } finally {
     sending.value = false
+    abortController.value = null
     await scrollBottom()
+  }
+}
+
+// 停止生成：中止 SSE 连接，保留已收到的内容并标记为已停止
+function stopGeneration() {
+  if (!sending.value) return
+  abortController.value?.abort()
+}
+
+// 复制回答正文
+async function copyAnswer(content: string) {
+  if (!content) return
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(content)
+    } else {
+      const textarea = document.createElement('textarea')
+      textarea.value = content
+      textarea.style.position = 'fixed'
+      textarea.style.opacity = '0'
+      document.body.appendChild(textarea)
+      textarea.select()
+      const copied = document.execCommand('copy')
+      document.body.removeChild(textarea)
+      if (!copied) throw new Error('copy failed')
+    }
+    ElMessage.success('已复制回答')
+  } catch {
+    ElMessage.error('复制失败，请手动选择文本复制')
   }
 }
 
@@ -102,7 +251,9 @@ async function feedback(msgId: number, rating: 'up' | 'down') {
 
 // 转人工：把提问带到「发起咨询」页并预填正文（不自动提交）
 function transferToHuman() {
-  const lastUser = messages.value.filter(m => m.role === 'user').pop()
+  const lastUser = messages.value
+    .filter(m => m.role === 'user' && !isTransferKeyword(m.content))
+    .pop()
   const text = lastUser?.content ?? ''
   router.push({ name: 'submit', query: text ? { content: text } : {} })
 }
@@ -163,6 +314,7 @@ onMounted(() => loadConversations())
         <span style="flex:1"></span>
         <el-button size="small" @click="newConversation">新对话</el-button>
       </div>
+      <div class="cutoff-banner" role="note">{{ CORPUS_CUTOFF_NOTICE }}</div>
 
       <!-- 消息列表 -->
       <div ref="msgContainer" class="message-list">
@@ -181,7 +333,7 @@ onMounted(() => loadConversations())
         </div>
 
         <div
-          v-for="(msg, index) in messages"
+          v-for="(msg, index) in displayMessages"
           :key="`${msg.role}-${msg.id || 'local'}-${index}`"
           class="message-turn"
         >
@@ -194,24 +346,32 @@ onMounted(() => loadConversations())
           <div v-else class="ai-row">
             <div class="ai-avatar">🤖</div>
             <div class="ai-body">
-              <!-- 失败 -->
-              <el-alert v-if="msg.generation_status === 'failed'" :title="msg.content" type="warning" :closable="false" />
-
-              <!-- 无依据 / 超出能力范围 -->
-              <div v-else-if="msg.has_basis === false" class="refusal-box">
-                <div style="white-space:pre-wrap;line-height:1.7">{{ msg.content }}</div>
-                <div class="refusal-actions">
-                  <el-button size="small" type="warning" @click="transferToHuman">📝 转人工咨询</el-button>
-                </div>
+              <div class="ai-meta">
+                <span class="ai-label">AI 生成</span>
+                <span v-if="msg.generation_status === 'streaming'" class="ai-status">正在生成…</span>
+                <span v-else-if="msg.generation_status === 'stopped'" class="ai-status stopped">已停止生成</span>
+                <span v-else-if="msg.generation_status === 'failed'" class="ai-status failed">生成失败</span>
+                <el-button v-if="msg.content" size="small" text @click="copyAnswer(msg.content)">📋 复制</el-button>
               </div>
 
-              <!-- 正常回答 -->
-              <div v-else class="answer-box">
+              <!-- 失败原因（不伪造回答） -->
+              <el-alert
+                v-if="msg.generation_status === 'failed' && msg.error_message"
+                :title="`生成失败：${msg.error_message}`"
+                type="error"
+                :closable="false"
+              />
+
+              <div v-if="msg.content" :class="msg.has_basis === false ? 'refusal-box' : 'answer-box'">
                 <!-- 正文：只放 AI 文本，不混入检索资料 -->
                 <div class="answer-text" v-html="renderContent(msg.content)"></div>
 
+                <div v-if="msg.has_basis === false" class="refusal-actions">
+                  <el-button size="small" type="warning" @click="transferToHuman">📝 转人工咨询</el-button>
+                </div>
+
                 <!-- 来源卡片（独立展示） -->
-                <div v-if="msg.citations.length" class="sources-block">
+                <div v-else-if="msg.citations.length" class="sources-block">
                   <div class="sources-title">📎 来源参考（{{ msg.citations.length }} 条公开答复）</div>
                   <div class="source-grid">
                     <div v-for="c in msg.citations" :key="c.rank" class="source-card"
@@ -237,6 +397,13 @@ onMounted(() => loadConversations())
                              @click="feedback(msg.id, 'down')">👎 没帮助</el-button>
                   <el-button size="small" text @click="transferToHuman">📝 转人工</el-button>
                 </div>
+                <div v-else-if="msg.generation_status === 'stopped' || msg.generation_status === 'failed'"
+                     class="msg-actions">
+                  <el-button size="small" type="warning" text @click="transferToHuman">📝 转人工咨询</el-button>
+                </div>
+              </div>
+              <div v-else-if="msg.generation_status === 'failed'" class="msg-actions">
+                <el-button size="small" type="warning" text @click="transferToHuman">📝 转人工咨询</el-button>
               </div>
             </div>
           </div>
@@ -248,7 +415,8 @@ onMounted(() => loadConversations())
         <div style="display:flex;gap:8px;align-items:center">
           <el-input v-model="question" placeholder="输入你想了解的校园事务问题…" :maxlength="500" show-word-limit
                     @keyup.enter="send" :disabled="sending" />
-          <el-button type="primary" :loading="sending" @click="send">发送</el-button>
+          <el-button type="primary" :loading="sending" :disabled="sending" @click="send">发送</el-button>
+          <el-button type="danger" plain :disabled="!sending" @click="stopGeneration">停止生成</el-button>
         </div>
         <div class="muted" style="margin-top:4px;font-size:11px">
           回答依据学校各部门公开答复生成，仅供参考；如需正式答复请通过意见通平台咨询。
@@ -305,6 +473,15 @@ onMounted(() => loadConversations())
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+.cutoff-banner {
+  padding: 6px 16px;
+  background: #fdf6ec;
+  border-bottom: 1px solid #faecd8;
+  color: #b88230;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .message-list {
@@ -369,6 +546,36 @@ onMounted(() => loadConversations())
 .ai-body {
   max-width: 78%;
   min-width: 0;
+}
+
+.ai-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+  font-size: 12px;
+}
+
+.ai-label {
+  display: inline-block;
+  padding: 1px 6px;
+  color: #409eff;
+  background: #ecf5ff;
+  border: 1px solid #d9ecff;
+  border-radius: 3px;
+  font-weight: 600;
+}
+
+.ai-status {
+  color: #909399;
+}
+
+.ai-status.stopped {
+  color: #e6a23c;
+}
+
+.ai-status.failed {
+  color: #f56c6c;
 }
 
 .answer-box {

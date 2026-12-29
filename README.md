@@ -2,14 +2,31 @@
 
 软件工程课程第 11 组协作仓库。当前方向：**校园事务咨询与智能问答系统**（宁波大学“意见通”学生端的课程模拟改良）。
 
-## 当前状态（2026-12-22／23）
+## 当前状态（2026-12-27，课程提交版）
 
-- S1（传统前后端骨架）已交付：学生提交、单位受理与回复、学生查看进度的闭环；范围、接口契约与验收见 [传统前后端骨架开工要求](docs/传统前后端骨架开工要求.md)「13. S1 验收记录」。
-- 上一轮探索性微服务实现（网关＋ identity／consultation／knowledge、三个独立库、单 SPA）**未先读需求文档**，服务划分、数据库形态、前端形态、契约与状态机均与需求不一致。按 2026-12-22 负责人决定**已撤回**：`member/d` 以提交 `5cf2e87` 把工作树切回 `origin/main`（`ea4313d`）基线（快进推送，未 force、未改写历史），旧实现保留在 tag `archive/microservice-attempt-v1` 与已关闭的 PR #4。
-- 正在**按需求文档重做**：目标部署形态为网关＋ `identity`／`directory`／`consultation`／`notification`／`analytics`／`ai` 六个业务服务，同一个 PostgreSQL 内六 schema＋独立数据库账号，三套独立前端。决定见 [ADR-04](docs/确认与决策记录.md)，现状差异与落地顺序见 [骨架与需求差距清单](docs/architecture/02_骨架与需求差距清单.md)，执行说明与可复用资产见 [交接报告](docs/architecture/03_基于需求文档的微服务重构交接报告.md)。
-- 文档编号已收敛：`docs/features/` 只保留 F01—F06 正式编号；旧 S1 五份与上一轮 F06/F07 已归档，见 [归档说明](docs/archive/README.md)。
-- **M1（骨架重建）已落地并本机验证**：`backend/gateway`＋六个 `backend/services/*-service`＋`backend/shared`；统一错误信封（`code`／`message`／`request_id`／可选 `field_errors`）、`Idempotency-Key`、分页、内部令牌与内部调用、日志脱敏、逐服务 `/healthz`；`deploy/compose` 一条命令起 PostgreSQL、db-init 与七个部署单元；单库六 schema＋六个独立数据库账号，跨 schema 直查在数据库层被拒绝。实际改动、执行命令与验证结果见 [04 重建骨架代码实施方案](docs/architecture/04_重建骨架代码实施方案.md)。S1 模块化单体后端与其验收测试在本阶段被新骨架取代，历史留在 Git 与 [S1 记录](docs/传统前后端骨架开工要求.md)。
+- **按需求文档重做已完成并本机验证**：网关＋ `identity`／`directory`／`consultation`／`notification`／`analytics`／`ai` 六个业务服务，同一个 PostgreSQL 内六 schema＋独立数据库账号；三套独立工作台（`student-web` 5173、`unit-web` 5174、`admin-web` 5175）＋统一登录入口 `auth-web`（5176）。决定见 [ADR-04／ADR-05](docs/确认与决策记录.md)，执行与验证见 [04 重建骨架代码实施方案](docs/architecture/04_重建骨架代码实施方案.md) §9—§12、[证据索引](docs/evidence/证据索引.md) E-05—E-11。
+- **F01—F06 业务已实现**：身份与权限、基础数据与管理员后台、咨询提交与公开大厅、单位办理与整改评价、督办通知与统计、智能问答（真实学校中转站调用、BM25＋bge-m3 向量 RRF 检索、语义相关性审核、来源卡片、转人工）。功能方案与验证记录见 [docs/features/](docs/features/)；需求基线见 [需求规格说明书 v1.4](docs/requirements/01_需求规格说明书.md)。
+- **验证摘要**：共享包单测 104 passed；真实 PostgreSQL 16＋七个真实 uvicorn 进程的集成 208 passed（2026-12-27 本机复跑）；Playwright E2E 27 passed（2026-12-27 本机全量实跑，含新增 `ai-chat.spec.ts` 3 项）；四端前端 `vue-tsc`＋`vite build` 通过；Compose 重建后 12 个容器 healthy。未完成项：真实校方／领域专家确认、全量题集人工答案质量核验、GitHub Actions 远端首跑核实、A/B/C 人工复核。
+- 历史：S1 模块化单体与上一轮探索性微服务实现（tag `archive/microservice-attempt-v1`）已撤回／归档，仅作对照；旧 S1 单 SPA（`frontend/src`）保留在仓库但不再部署。
 - 本地私有语料在 `data/private/yjt_dataset/`（不提交 Git），采集操作见 [data/SKILL.md](data/SKILL.md)；来源、授权与时效边界见[需求规格说明书 §1.6](docs/requirements/01_需求规格说明书.md)。
+
+### 演示账号（Compose 默认值，仅本地开发）
+
+`deploy/compose/docker-compose.yml` 的 seed 预置（可用 `SEED_ADMIN_PASSWORD`／`SEED_DEMO_PASSWORD` 覆盖）：
+
+| 账号 | 角色 | 默认口令 |
+|---|---|---|
+| `admin` | 学校管理员 | `dev-seed-admin-password` |
+| `student01`、`student02` 等 | 学生 | `dev-seed-demo-password` |
+| `staff01`、`staff02`、`staff03` | 单位经办人员 | `dev-seed-demo-password` |
+
+生产或对外演示必须改口令；数据库与内部令牌同样来自本地 `.env`（样例见 `deploy/compose/.env.example`），真实值不入库。
+
+### F06 智能问答的本地前置
+
+1. 在本地 `.env` 或环境变量配置学校模型中转站：`AI_LLM_BASE_URL`（默认 `https://token.nbu.edu.cn/v1`）、`AI_LLM_API_KEY`、`AI_LLM_CHAT_MODEL`、`AI_LLM_EMBEDDING_MODEL`；未配置时服务可启动，问答会如实提示「模型服务未配置」。
+2. 1000 条语料不随仓库分发：按 [data/SKILL.md](data/SKILL.md) 采集到 `data/private/yjt_dataset/conversations.json` 后执行 `uv run --project backend python -m ai_service.import_corpus --source data/private/yjt_dataset/conversations.json`（幂等；详细命令与参数见 F06 实施方案）。没有语料时平台内已办结公开咨询仍会经 outbox 同步进入索引。
+3. 管理员在「敏感信息提示」确认打码／转受限后，notification worker 会把公开版本变更同步到 AI 索引并使旧版失效；worker 默认随 Compose 启动（`NOTIFICATION_WORKER_ENABLED=true`）。
 
 ## 从这里开始
 
@@ -17,7 +34,7 @@
 2. 开发与提交遵守 [CONTRIBUTING.md](CONTRIBUTING.md)。每人只使用 member/a～member/d 中本人固定分支；小功能完成、自查与相关验证后中文提交，由 D / @1xiaoyueryuer 首审 PR，普通合并到 main 后同步再做下一功能。
 3. 查看 [团队分工](docs/团队分工.md)、[文档索引与归档规则](docs/README.md) 和 [确认与决策记录](docs/确认与决策记录.md)（Q 与 ADR）。
 4. 每个功能按 [功能架构方案模板](docs/templates/功能架构方案模板.md) 先写“功能架构方案”，再写“功能代码实施方案”，完成后在原文件补实际结果与真实证据；不额外生成总结或副本。
-5. 需求基线是[需求规格说明书](docs/requirements/01_需求规格说明书.md)、[微服务架构方案](docs/architecture/01_微服务架构方案.md)与 F01—F06 功能方案；实现进度、未决项与验证边界以 [02 差距清单](docs/architecture/02_骨架与需求差距清单.md) 为准。未执行的验证写“未验证”，不得填通过。
+5. 需求基线是[需求规格说明书](docs/requirements/01_需求规格说明书.md)、[微服务架构方案](docs/architecture/01_微服务架构方案.md)与 F01—F06 功能方案；实现进度、验证边界与未验证项以 [04 重建骨架代码实施方案](docs/architecture/04_重建骨架代码实施方案.md) §9—§12 与[证据索引](docs/evidence/证据索引.md) 为准（[02 差距清单](docs/architecture/02_骨架与需求差距清单.md) 是撤回前骨架的历史对照）。未执行的验证写“未验证”，不得填通过。
 
 ## 当前目录（实际）
 
@@ -127,7 +144,7 @@ uv run --project backend uvicorn gateway.main:app --port 8080
 - `/healthz` 会真实执行一次数据库连通检查；数据库不可达时返回 503 与统一错误信封。`/readyz` 同样检查必需依赖（网关把可选上游纳入就绪判断）；所有服务与网关提供 Prometheus 文本格式的 `/metrics`，响应头带 `X-Trace-Id`，日志带 `trace_id`／`span_id`。
 - 服务治理默认开启：网关普通请求 300 次／分钟（按登录用户或 IP）、登录 10 次／分钟（按 IP）；identity 连续登录失败 5 次锁定 15 分钟；上游支持逗号分隔多地址轮询与失败熔断；网关后台每 30 秒探测上游并在状态变化时写日志／可选 webhook 告警。参数可通过 `deploy/compose/.env.example` 中的环境变量调整。
 - 接口文档：各服务 `http://127.0.0.1:<端口>/docs`；对外只应通过网关访问 `/api/v1/*`，`/internal/*` 不对外。
-- F01—F06 的业务接口与页面按 M2—M4 逐个落地，尚未实现前访问对应路径得到统一的 404 信封。
+- F01—F06 的业务接口与页面已落地；访问不存在或未公开的路径仍得到统一的 404 信封。
 - 上一轮 S1 单体（`app.main:app`、单 SPA）的命令与记录见 [S1 开工要求](docs/传统前后端骨架开工要求.md)「13. S1 验收记录」，其代码已由本轮骨架取代，历史在 Git 与 tag `archive/microservice-attempt-v1`。
 
 ## 测试与检查

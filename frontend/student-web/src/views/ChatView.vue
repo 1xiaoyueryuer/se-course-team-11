@@ -332,8 +332,11 @@ onMounted(() => loadConversations())
           </div>
         </div>
 
-        <div v-for="(msg, index) in displayMessages" :key="msg.id || `local-${msg.role}-${index}`"
-             style="margin-bottom:18px">
+        <div
+          v-for="(msg, index) in displayMessages"
+          :key="`${msg.role}-${msg.id || 'local'}-${index}`"
+          class="message-turn"
+        >
           <!-- 用户消息 -->
           <div v-if="msg.role === 'user'" class="user-row">
             <div class="user-bubble">{{ msg.content }}</div>
@@ -428,6 +431,7 @@ onMounted(() => loadConversations())
   display: flex;
   height: 100%;
   min-height: 0;
+  overflow: hidden;
 }
 
 .history-panel {
@@ -482,8 +486,14 @@ onMounted(() => loadConversations())
 
 .message-list {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 20px 16px;
+  overscroll-behavior: contain;
+}
+
+.message-turn {
+  margin-bottom: 18px;
 }
 
 .empty-state {
@@ -667,8 +677,10 @@ onMounted(() => loadConversations())
 }
 
 .input-bar {
+  flex: 0 0 auto;
   padding: 12px 16px;
   background: #fff;
   border-top: 1px solid #e4e7ed;
+  padding-bottom: max(12px, env(safe-area-inset-bottom));
 }
 </style>

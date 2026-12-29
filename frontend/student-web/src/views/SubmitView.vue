@@ -273,11 +273,20 @@ async function submit(): Promise<void> {
       </el-form-item>
 
       <el-form-item label="公开范围">
-        <el-radio-group v-model="visibility">
-          <el-radio value="public">公开</el-radio>
-          <el-radio value="restricted">仅限受理单位</el-radio>
-        </el-radio-group>
-        <div class="muted">公开咨询办结后将进入公开大厅；默认隐藏姓名、学号与电话，仅当你勾选下方实名选项时公开姓名。</div>
+        <div class="visibility-options">
+          <el-radio-group v-model="visibility">
+            <el-radio value="public">公开</el-radio>
+            <el-radio value="restricted">仅限受理单位</el-radio>
+          </el-radio-group>
+          <el-popover placement="top-end" title="公开范围说明" :width="320" trigger="click">
+            <template #reference>
+              <el-button link type="primary" aria-label="查看公开范围说明">查看说明</el-button>
+            </template>
+            <p class="visibility-help-content">
+              公开咨询办结后将进入公开大厅；默认隐藏姓名、学号与电话，仅当你勾选下方实名选项时公开姓名。
+            </p>
+          </el-popover>
+        </div>
       </el-form-item>
 
       <el-form-item>
@@ -326,6 +335,18 @@ async function submit(): Promise<void> {
 </template>
 
 <style scoped>
+.visibility-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.visibility-help-content {
+  margin: 0;
+  line-height: 1.6;
+}
+
 .field-error {
   margin-top: 4px;
   color: #f56c6c;

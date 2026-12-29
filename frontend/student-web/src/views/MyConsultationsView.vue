@@ -76,6 +76,10 @@ function statusTag(s: ConsultationStatus): 'info' | 'warning' | 'success' | 'dan
   if (s === 'closed') return 'success'
   return 'info'
 }
+
+function formatDateTimeToSeconds(value: string): string {
+  return value.slice(0, 19).replace('T', ' ')
+}
 </script>
 
 <template>
@@ -155,7 +159,7 @@ function statusTag(s: ConsultationStatus): 'info' | 'warning' | 'success' | 'dan
       </el-table-column>
       <el-table-column label="提交时间" width="170">
         <template #default="{ row }: { row: ConsultationSummary }">
-          {{ row.created_at }}
+          {{ formatDateTimeToSeconds(row.created_at) }}
         </template>
       </el-table-column>
       <el-table-column label="操作" width="100" fixed="right">
